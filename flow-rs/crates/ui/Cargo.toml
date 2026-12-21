@@ -22,7 +22,15 @@ parking_lot = { workspace = true }
 rfd = { workspace = true }
 log = { workspace = true }
 
-[dependencies.windows]
+# The file picker goes through the XDG desktop portal on Linux (no GTK).
+[target.'cfg(target_os = "linux")'.dependencies]
+softbuffer = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies.rfd]
+workspace = true
+features = ["xdg-portal", "wayland"]
+
+[target.'cfg(windows)'.dependencies.windows]
 workspace = true
 features = [
   "Win32_Foundation",
