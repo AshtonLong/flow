@@ -50,6 +50,7 @@ The `input` group lets every program you run read the keyboard, not only Flow. F
 
 **What differs from Windows**
 
+- The Windows key is shown as `Super`. `config.toml` still says `Win`, so the same file works on both; `Super` is accepted too.
 - On Wayland, apps cannot see which window has focus, so per-app profiles do not apply. On X11 they do.
 - Pasting restores text and HTML to the clipboard afterwards. An image or files you had copied are replaced by the transcript.
 - `Ctrl+V` does not paste in most terminals. Set `insert.paste_shortcut = "Ctrl+Shift+V"` or `insert.method = "type"` if you dictate into one.

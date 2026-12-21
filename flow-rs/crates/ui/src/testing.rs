@@ -374,6 +374,24 @@ mod tests {
     }
 
     #[test]
+    fn a_long_value_stays_on_one_row_and_a_key_is_masked() {
+        let mut h = Harness::new();
+        let mut plain = "gsk_".to_string() + &"aB3-".repeat(20);
+        let (value, mut key) = (plain.clone(), plain.clone());
+        let shown = [plain.clone(), egui::epaint::text::PASSWORD_REPLACEMENT_CHAR.to_string().repeat(key.len())];
+        let mut draw = |ui: &mut Ui| {
+            crate::components::Input::new("test.plain", &mut plain).width(220.0).show(ui);
+            crate::components::Input::new("test.key", &mut key).width(220.0).mono().password().show(ui);
+        };
+        h.frame(&mut draw);
+        for text in shown {
+            let rect = h.text_rect(&text).expect("the value is drawn");
+            assert!(rect.height() < 24.0 && rect.width() > 220.0, "{rect:?}");
+        }
+        assert_eq!(h.text_rects(&value).len(), 1, "only the plain box shows the value");
+    }
+
+    #[test]
     fn escape_in_a_text_field_reverts_the_draft_and_keeps_focus() {
         let mut h = Harness::new();
         let value = std::cell::RefCell::new("Ctrl+V".to_string());

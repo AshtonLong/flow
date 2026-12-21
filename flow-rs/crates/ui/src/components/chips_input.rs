@@ -127,9 +127,10 @@ impl<'a> ChipsInput<'a> {
         };
         let was_empty = typed.is_empty();
         let mut child = ui.new_child(UiBuilder::new().max_rect(input_rect).layout(Layout::top_down(Align::Min)));
-        let mut layouter = move |ui: &Ui, buffer: &dyn TextBuffer, wrap: f32| {
+        let mut layouter = move |ui: &Ui, buffer: &dyn TextBuffer, _wrap: f32| {
             let mut job = LayoutJob::single_section(buffer.as_str().to_owned(), input_style.format(t.fg));
-            job.wrap = TextWrapping { max_width: wrap, ..TextWrapping::default() };
+            // One row: a long value scrolls sideways.
+            job.wrap = TextWrapping { max_width: f32::INFINITY, ..TextWrapping::default() };
             crate::design::text::snap_baselines(ui.painter().layout_job(job), input_style)
         };
         let output = TextEdit::singleline(&mut typed)
