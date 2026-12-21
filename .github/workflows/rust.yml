@@ -30,3 +30,34 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --release -p flow --bin Flow
+
+  linux:
+    # The oldest supported Ubuntu: the package runs on anything with its glibc or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: flow-rs
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: flow-rs
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: scripts/package.sh
+      - name: Install and uninstall the package
+        run: |
+          export HOME=$(mktemp -d)
+          dist/flow-*-linux-x86_64/install.sh
+          test -x "$HOME/.local/bin/flow-dictation"
+          "$HOME/.local/lib/flow/install.sh" --uninstall
+          test ! -e "$HOME/.local/lib/flow"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flow-linux-x86_64
+          path: flow-rs/dist/*.tar.gz

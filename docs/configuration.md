@@ -6,6 +6,8 @@ Every Flow setting lives in one TOML file:
 %APPDATA%\Flow\config.toml
 ```
 
+On Linux it is `~/.config/flow/config.toml`. Below, read `%APPDATA%\Flow` as `~/.config/flow` and `%LOCALAPPDATA%\Flow` as `~/.local/share/flow`.
+
 The settings window reads and writes this same file, so anything the window can do, a text editor can do. Edits apply when you save, without a restart. This page lists every key; the schema it is generated from is [src/shared/config.ts](../src/shared/config.ts).
 
 ## Rules
@@ -218,7 +220,7 @@ A profile changes settings while a particular app has focus. The first profile i
 | Key                                                         | Type            | Default  | Meaning                                                                                                                           |
 | ----------------------------------------------------------- | --------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `name`                                                      | string          | required | Name shown in the settings window.                                                                                                |
-| `match_process`                                             | list of strings | `[]`     | Executable names, such as `slack.exe`. Case and the `.exe` suffix are ignored; `*` matches any run of characters.                 |
+| `match_process`                                             | list of strings | `[]`     | Executable names, such as `slack.exe`. Case and the `.exe` suffix are ignored, so the same name works on Linux; `*` matches any run of characters.                 |
 | `match_title`                                               | list of strings | `[]`     | Window titles. Plain text matches anywhere in the title, ignoring case. Text written as `/pattern/flags` is a regular expression. |
 | `enabled`                                                   | boolean         | `true`   | `false` turns dictation off while the app has focus.                                                                              |
 | `audio`, `model`, `cleanup`, `insert`, `overlay`, `history` | table           | none     | Overrides for the section of the same name, using the same keys.                                                                  |

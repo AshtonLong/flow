@@ -4,6 +4,7 @@ name: Release
 # update feed (latest.yml), tests both, and publishes them as the GitHub
 # Release for the tag. Installed copies (Rust or Electron) update from the
 # latest release's latest.yml. Nothing is published unless every step passes.
+# The Linux package is added to the release afterwards, by its own job.
 on:
   push:
     tags: ['v*']
@@ -91,3 +92,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { gh release create $tag --draft --title ($tag -replace '^v', '') --generate-notes }
           gh release upload $tag $installer.FullName flow-rs/dist/latest.yml --clobber
           gh release edit $tag --draft=false --latest
+
+  linux:
+    needs: release
+    # The oldest supported Ubuntu: the package runs on anything with its glibc or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: flow-rs
+      - run: cargo test --workspace
+        working-directory: flow-rs
+      - run: flow-rs/scripts/package.sh
+      - name: Add the package to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" flow-rs/dist/flow-*-linux-x86_64.tar.gz --clobber

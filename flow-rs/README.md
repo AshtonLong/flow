@@ -65,7 +65,8 @@ keeps everything:
 
 ## Develop
 
-Requires Windows 10/11 x64 and Rust (stable; MSVC or GNU toolchain).
+Requires Windows 10/11 x64 and Rust (stable; MSVC or GNU toolchain), or Linux
+x64 (see [Linux](#linux)).
 
 ```sh
 cd flow-rs
@@ -89,6 +90,32 @@ cargo test -p flow --test e2e -- --ignored
 
 `vendor/epaint` is epaint 0.37 with one change so text wraps where Chromium
 wraps it (`vendor/epaint/FLOW.md`).
+
+## Linux
+
+Every crate builds on both systems. Code for one OS sits behind `cfg` in a file
+of its own, next to the other's:
+
+| | Windows | Linux |
+| --- | --- | --- |
+| Hotkeys | `WH_KEYBOARD_LL`, `WH_MOUSE_LL` | evdev, read-only (`/dev/input`, the `input` group) |
+| Paste and typing | `SendInput` | a uinput virtual keyboard (`/dev/uinput`) |
+| Focused app | Win32 | X11 properties; not available on Wayland |
+| Clipboard | Win32 | arboard, over X11 or XWayland |
+| Overlay | layered window | override-redirect ARGB X11 window |
+| Tray | `Shell_NotifyIcon` | StatusNotifierItem (ksni) |
+| Settings window | GDI surface | softbuffer, on Wayland or X11 |
+| Microphone, sounds | WASAPI | the PulseAudio protocol (also PipeWire), else ALSA |
+| API keys | DPAPI | AES-256-GCM, key in the Secret Service |
+| Sleep, lock, theme | window messages | logind, screen saver and portal signals over D-Bus |
+| Single instance | mutex, `WM_COPYDATA` | lock file, Unix socket |
+
+```sh
+scripts/stage-engine.sh target/debug     # once: libtranscribe.so and ggml next to Flow
+cargo run -p flow --bin Flow
+FLOW_TEST_MODELS_DIR=<dir with Parakeet> cargo test -p flow --test e2e -- --ignored
+scripts/package.sh                       # dist/flow-<version>-linux-x86_64.tar.gz
+```
 
 ## Package
 
