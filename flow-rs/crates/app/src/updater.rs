@@ -1,7 +1,8 @@
 //! Auto-update from GitHub Releases. Only installed (packaged) builds update.
 //! Mirrors `src/main/updater.ts`, which used electron-updater: the same
 //! `latest.yml` feed is read, the installer is downloaded and verified in the
-//! background, and it runs silently when Flow quits.
+//! background, and it runs silently when Flow quits. That installer is for
+//! Windows: on Linux a check only says that a newer version is out.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,6 +14,8 @@ use sha2::{Digest, Sha512};
 
 const FEED_URL: &str = "https://github.com/AshtonLong/flow/releases/latest/download/latest.yml";
 const DOWNLOAD_BASE: &str = "https://github.com/AshtonLong/flow/releases/latest/download/";
+
+const RELEASES_URL: &str = "https://github.com/AshtonLong/flow/releases/latest";
 
 #[derive(Debug, Clone, PartialEq)]
 struct Release {
@@ -74,6 +77,9 @@ impl Updater {
             return "Updates are checked in installed builds only.".into();
         }
         match self.check_inner().await {
+            Ok(Some(version)) if cfg!(target_os = "linux") => {
+                format!("Flow {version} is available. Download it from {RELEASES_URL}.")
+            }
             Ok(Some(version)) => format!("Flow {version} is available and will install when you quit."),
             Ok(None) => format!("Flow {} is up to date.", Self::current()),
             Err(err) => {
@@ -92,6 +98,10 @@ impl Updater {
         let release = parse_feed(&text).ok_or_else(|| anyhow::anyhow!("unreadable update feed"))?;
         if !is_newer(&release.version, Self::current()) {
             return Ok(None);
+        }
+        if cfg!(target_os = "linux") {
+            log::info!(target: "updater", "update {} is available at {RELEASES_URL}", release.version);
+            return Ok(Some(release.version));
         }
         let file = self.download(&release).await?;
         log::info!(target: "updater", "update {} downloaded; installs on quit", release.version);

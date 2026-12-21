@@ -7,6 +7,9 @@
 //! which existed only because uiohook hides the injected flag. Input injected by
 //! other software (AutoHotkey, remote desktop, on-screen keyboards) carries no
 //! tag of ours and is still seen, as before.
+//!
+//! Linux events carry no such tag. Our input comes from a device of its own there,
+//! which the hook never opens (`input_devices.rs`).
 
 use flow_core::hotkeys::{KeyId, is_modifier_token, parse_binding};
 

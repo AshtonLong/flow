@@ -4,9 +4,10 @@
 //! The icon lives on its own thread with a hidden window that receives the
 //! icon's messages; a left click opens the same menu as a right click and a
 //! double click opens Settings. The icon is added again when Explorer restarts
-//! (`TaskbarCreated`) and redrawn for the taskbar's DPI.
+//! (`TaskbarCreated`) and redrawn for the taskbar's DPI. On Linux the same menu
+//! goes to the desktop's tray over D-Bus (`tray_sni.rs`).
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use std::sync::Arc;
 
 /// What a menu choice asks the app to do.
@@ -129,6 +130,45 @@ pub fn tooltip(state: &TrayState) -> String {
     if state.paused { "Flow — paused".to_string() } else { format!("Flow — {}", active_name(state)) }
 }
 
+/// The icon at 16, 32 and 48 px.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) static TRAY_PNG: [&[u8]; 3] = [
+    include_bytes!("../../../../resources/icons/tray.png"),
+    include_bytes!("../../../../resources/icons/tray@2x.png"),
+    include_bytes!("../../../../resources/icons/tray@3x.png"),
+];
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) static PAUSED_PNG: [&[u8]; 3] = [
+    include_bytes!("../../../../resources/icons/tray-paused.png"),
+    include_bytes!("../../../../resources/icons/tray-paused@2x.png"),
+    include_bytes!("../../../../resources/icons/tray-paused@3x.png"),
+];
+
+/// Decodes a PNG into its width, height and RGBA pixels (not premultiplied).
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn decode_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let (w, h) = (info.width, info.height);
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => buf[..(w * h * 4) as usize].to_vec(),
+        png::ColorType::Rgb => {
+            buf[..(w * h * 3) as usize].as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect()
+        }
+        png::ColorType::GrayscaleAlpha => {
+            buf[..(w * h * 2) as usize].as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
+        }
+        png::ColorType::Grayscale => buf[..(w * h) as usize].iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    Some((w, h, rgba))
+}
+
+#[cfg(target_os = "linux")]
+pub use crate::tray_sni::Tray;
 #[cfg(windows)]
 pub use imp::Tray;
 
@@ -166,7 +206,7 @@ mod imp {
     };
     use windows::core::{PWSTR, w};
 
-    use super::{Check, MenuEntry, TrayAction, TrayState, build_menu, tooltip};
+    use super::{Check, MenuEntry, PAUSED_PNG, TRAY_PNG, TrayAction, TrayState, build_menu, decode_rgba, tooltip};
     use crate::win::wide;
 
     const WM_WAKE: u32 = WM_APP + 1;
@@ -174,17 +214,6 @@ mod imp {
     const NIN_SELECT: u32 = WM_USER;
     const NIN_KEYSELECT: u32 = WM_USER + 1;
     const ICON_ID: u32 = 1;
-
-    static TRAY_PNG: [&[u8]; 3] = [
-        include_bytes!("../../../../resources/icons/tray.png"),
-        include_bytes!("../../../../resources/icons/tray@2x.png"),
-        include_bytes!("../../../../resources/icons/tray@3x.png"),
-    ];
-    static PAUSED_PNG: [&[u8]; 3] = [
-        include_bytes!("../../../../resources/icons/tray-paused.png"),
-        include_bytes!("../../../../resources/icons/tray-paused@2x.png"),
-        include_bytes!("../../../../resources/icons/tray-paused@3x.png"),
-    ];
 
     enum Command {
         Update(Box<TrayState>),
@@ -607,23 +636,7 @@ mod imp {
 
     /// Decodes an RGBA PNG into a premultiplied pixmap.
     fn decode_png(bytes: &[u8]) -> Option<Pixmap> {
-        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-        let mut reader = decoder.read_info().ok()?;
-        let mut buf = vec![0; reader.output_buffer_size()];
-        let info = reader.next_frame(&mut buf).ok()?;
-        let (w, h) = (info.width, info.height);
-        let rgba: Vec<u8> = match info.color_type {
-            png::ColorType::Rgba => buf[..(w * h * 4) as usize].to_vec(),
-            png::ColorType::Rgb => {
-                buf[..(w * h * 3) as usize].as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect()
-            }
-            png::ColorType::GrayscaleAlpha => {
-                buf[..(w * h * 2) as usize].as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
-            }
-            png::ColorType::Grayscale => buf[..(w * h) as usize].iter().flat_map(|&g| [g, g, g, 255]).collect(),
-            png::ColorType::Indexed => return None,
-        };
+        let (w, h, rgba) = decode_rgba(bytes)?;
         let mut pixmap = Pixmap::new(w, h)?;
         for (dst, src) in pixmap.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
             let a = src[3] as u32;
@@ -760,11 +773,11 @@ mod imp {
     }
 }
 
-/// Keeps the signature in one place for non-Windows builds (nothing to show).
-#[cfg(not(windows))]
+/// Keeps the signature in one place for other systems (nothing to show).
+#[cfg(not(any(windows, target_os = "linux")))]
 pub struct Tray;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Tray {
     pub fn create(_on_action: Arc<dyn Fn(TrayAction) + Send + Sync>) -> Self {
         Self

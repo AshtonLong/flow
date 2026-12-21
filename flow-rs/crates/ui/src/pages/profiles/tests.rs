@@ -163,7 +163,7 @@ fn a_suggestion_is_added_with_its_overrides() {
         p.backend.raw()["profiles"][0],
         json!({
             "name": "Terminals",
-            "match_process": ["WindowsTerminal.exe", "wezterm-gui.exe", "alacritty.exe"],
+            "match_process": crate::util::profiles::starters()[0].profile.match_process,
             "cleanup": { "llm_enabled": false },
             "insert": { "paste_shortcut": "Ctrl+Shift+V" },
         })

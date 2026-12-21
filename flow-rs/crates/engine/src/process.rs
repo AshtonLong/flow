@@ -130,6 +130,17 @@ fn protocol_output() -> Box<dyn Write + Send> {
 
 #[cfg(not(windows))]
 fn protocol_output() -> Box<dyn Write + Send> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    // SAFETY: duplicates the standard descriptors; the new one is owned by the returned File.
+    unsafe {
+        let out = libc::fcntl(libc::STDOUT_FILENO, libc::F_DUPFD_CLOEXEC, 3);
+        if out >= 0 {
+            let out = OwnedFd::from_raw_fd(out);
+            if libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) >= 0 {
+                return Box::new(io::BufWriter::new(std::fs::File::from(out)));
+            }
+        }
+    }
     Box::new(io::stdout())
 }
 

@@ -545,7 +545,16 @@ fn info(inner: &Inner, state: &State) -> AppInfo {
             ]
         },
         degraded: if inner.options.degraded {
-            vec![DegradedModule { module: "better-sqlite3".into(), effect: "History is unavailable.".into() }]
+            vec![
+                DegradedModule { module: "better-sqlite3".into(), effect: "History is unavailable.".into() },
+                #[cfg(target_os = "linux")]
+                DegradedModule {
+                    module: "input hook".into(),
+                    effect: "Hotkeys are unavailable. Flow can't read the keyboard. Add yourself to the input group \
+                             (sudo usermod -aG input $USER), then restart the computer."
+                        .into(),
+                },
+            ]
         } else {
             Vec::new()
         },

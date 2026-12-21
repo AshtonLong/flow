@@ -10,6 +10,12 @@ pub struct CaptureError {
     pub message: String,
 }
 
+const BLOCKED: &str = if cfg!(windows) {
+    "Microphone access is blocked in Windows privacy settings"
+} else {
+    "Microphone access is blocked by the system"
+};
+
 impl CaptureError {
     pub fn new(reason: CaptureErrorReason, message: impl Into<String>) -> Self {
         Self { reason, message: message.into() }
@@ -24,7 +30,7 @@ impl CaptureError {
     }
 
     pub(crate) fn permission() -> Self {
-        Self::new(CaptureErrorReason::Permission, "Microphone access is blocked in Windows privacy settings")
+        Self::new(CaptureErrorReason::Permission, BLOCKED)
     }
 
     pub(crate) fn busy() -> Self {
@@ -109,7 +115,7 @@ mod tests {
             "Failed to build audio client: Access is denied. (os error -2147024891)",
         ));
         assert_eq!(denied.reason, CaptureErrorReason::Permission);
-        assert_eq!(denied.message, "Microphone access is blocked in Windows privacy settings");
+        assert_eq!(denied.message, BLOCKED);
     }
 
     #[test]

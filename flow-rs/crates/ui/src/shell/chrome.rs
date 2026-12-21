@@ -5,6 +5,9 @@
 //! treats as caption buttons (snap layouts), and resizing from the window
 //! edges. Dragging and resizing hand over to Windows
 //! (`WM_NCLBUTTONDOWN`), so Aero Snap works.
+//!
+//! Linux has the same frame: GNOME draws none for Wayland windows, and winit
+//! hands dragging and resizing to the compositor, so edge tiling works.
 
 use egui::{
     Color32, CursorIcon, Id, LayerId, Order, Painter, Pos2, Rect, ResizeDirection, Sense, Stroke, Ui, ViewportCommand,
@@ -143,6 +146,17 @@ fn paint_symbol(painter: &Painter, ppp: f32, center: Pos2, kind: Caption, maximi
             painter.line_segment([pos2(cx + 5.0, cy - 5.0), pos2(cx - 5.0, cy + 5.0)], stroke);
         }
     }
+}
+
+/// A 1 px line around the window, unless it is maximised.
+#[cfg(target_os = "linux")]
+pub fn outline(ui: &Ui, window: Rect, color: Color32) {
+    let ctx = ui.ctx();
+    if ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
+        return;
+    }
+    let painter = ctx.layer_painter(LayerId::new(Order::Debug, Id::unique("flow-window-outline")));
+    painter.rect_stroke(window, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
 }
 
 /// Resizing from the window edges. Call last in the frame so the edges win

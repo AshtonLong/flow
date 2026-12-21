@@ -40,10 +40,10 @@ app info have loaded, at the window's own size (1000×700 at 100 %).
 | `pages/<page>.rs` | `pages/*.tsx` | one module per page; `pages/models/*` for the Models sections |
 | `onboarding/` | `onboarding/Onboarding.tsx` | the first-run flow: steps, the model choice, the key form, the dictation test |
 | `shell/` | `App.tsx`, `main.tsx` | the app: title strip, caption buttons, nav rail, status footer, content panel, Boot/Onboarding/Shell |
-| `runner/` | `windows/settings.ts` | the event loop (winit + egui-winit), repaint scheduling, the GDI surface frames are presented on |
+| `runner/` | `windows/settings.ts` | the event loop (winit + egui-winit), repaint scheduling, the surface frames are presented on (`gdi.rs`; `soft.rs` on Linux) |
 | `render/` | — | the CPU rasteriser for egui's meshes, matching `egui_glow`'s output |
 | `adapters/` | `common/capture.ts`, `shared/hotkeys.ts` | the window's view of `flow_audio` (microphone list, level monitor) and the hotkey grammar from `flow_core::hotkeys` |
-| `platform.rs` | — | Win32: system theme fallback, high-contrast colours, DWM and Mica, the caption-button subclass (snap layouts), clipboard |
+| `platform.rs` | — | Win32: system theme fallback, high-contrast colours, DWM and Mica, the caption-button subclass (snap layouts), clipboard. `platform/linux.rs`: theme and clipboard |
 
 ## Writing a page
 
@@ -216,6 +216,17 @@ screenshots and older Windows get the solid paper. The caption buttons are
 non-client areas to Windows (`WM_NCHITTEST` → `HTMINBUTTON`/`HTMAXBUTTON`/
 `HTCLOSE`), which brings the snap-layouts flyout and keeps them working above
 a dialog's backdrop.
+
+## Linux
+
+Wayland and X11 (winit picks Wayland when it can). Frames go out through
+softbuffer (`runner/soft.rs`). The window is opaque and draws the same title
+strip and caption buttons as on Windows: GNOME draws no frame for Wayland
+windows, and the compositor does the moving, resizing and edge tiling. A 1 px
+outline replaces the missing shadow. The desktop's theme comes from the XDG
+settings portal (`gdbus`, else `gsettings`), file dialogs from the file chooser
+portal, and characters Recursive lacks from the font `fc-match` names.
+The dock icon needs an installed `Flow.desktop`: the app id is `Flow`.
 
 ## Tests
 

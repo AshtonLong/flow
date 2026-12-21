@@ -24,7 +24,14 @@ fn repo() -> PathBuf {
 }
 
 fn models_dir() -> PathBuf {
-    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("Flow").join("models")
+    if let Some(dir) = std::env::var_os("FLOW_TEST_MODELS_DIR") {
+        return PathBuf::from(dir);
+    }
+    if cfg!(windows) {
+        PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("Flow").join("models")
+    } else {
+        PathBuf::from(std::env::var("HOME").unwrap()).join(".local/share/flow/models")
+    }
 }
 
 struct Flow {
@@ -299,6 +306,7 @@ fn transcribes_a_recorded_phrase_and_runs_the_test_bench() {
 }
 
 /// A window with a text box, owned by the test, for the real inserter to type into.
+#[cfg(windows)]
 mod target {
     use std::sync::mpsc;
 
@@ -393,6 +401,7 @@ mod target {
     }
 }
 
+#[cfg(windows)]
 #[test]
 #[ignore = "needs the local Parakeet model and the staged engine; types into a window of its own"]
 fn hold_to_talk_types_the_transcript_into_the_focused_field() {

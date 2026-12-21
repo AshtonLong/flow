@@ -98,6 +98,7 @@ const DEFAULT_CUSTOM_MODEL: &str = "whisper-1";
 /// Length of `secret:` in `api_key = "secret:<id>"`.
 const SECRET_REF_PREFIX_LEN: usize = "secret:".len();
 
+#[cfg(windows)]
 fn default_free_bytes(dir: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
@@ -107,6 +108,22 @@ fn default_free_bytes(dir: &Path) -> Option<u64> {
     // SAFETY: `wide` is a NUL-terminated UTF-16 path that outlives the call.
     unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), None, None) }.ok()?;
     Some(free)
+}
+
+#[cfg(target_os = "linux")]
+fn default_free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: a NUL-terminated path and an out-parameter that is read only on success.
+    let info = unsafe {
+        if libc::statvfs(path.as_ptr(), info.as_mut_ptr()) != 0 {
+            return None;
+        }
+        info.assume_init()
+    };
+    // What an unprivileged process may use, not the root-reserved blocks.
+    Some(info.f_bavail * info.f_frsize)
 }
 
 /// `1.6 GB` from a gigabyte up, else whole megabytes rounded up (`412 MB`).

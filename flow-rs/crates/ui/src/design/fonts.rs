@@ -114,12 +114,58 @@ pub fn definitions() -> FontDefinitions {
 
 /// Installs the fonts, plus a lazy fallback to Segoe UI (Symbol) for the few
 /// characters the Latin subset lacks (←, →, ✓). Those files are read only
-/// when such a character is first drawn.
+/// when such a character is first drawn. Linux takes whatever font fontconfig
+/// has for the character.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(definitions());
     ctx.add_font_provider(Arc::new(|request: &FallbackRequest<'_>| fallback(request)));
 }
 
+#[cfg(target_os = "linux")]
+fn fallback(request: &FallbackRequest<'_>) -> Option<FontInsert> {
+    use std::collections::HashMap;
+
+    use parking_lot::Mutex;
+
+    type Face = (String, FontData);
+    // egui asks once per family; fontconfig is asked once per character and each file read once.
+    static BY_CHAR: Mutex<Option<HashMap<char, Option<Face>>>> = Mutex::new(None);
+    let first = request.cluster.chars().next()?;
+    let mut by_char = BY_CHAR.lock();
+    let by_char = by_char.get_or_insert_default();
+    if !by_char.contains_key(&first) {
+        let face = find_face(first).and_then(|(path, index)| {
+            let name = format!("{path}#{index}");
+            if let Some(known) = by_char.values().flatten().find(|(n, _)| *n == name) {
+                return Some(known.clone());
+            }
+            let bytes = std::fs::read(path).ok()?;
+            // Variable fonts may start out at another weight (Noto Sans CJK: thin).
+            let tweak = FontTweak { coords: VariationCoords::new([(b"wght", 400.0)]), ..FontTweak::default() };
+            Some((name, FontData::from_blob(Arc::new(bytes), index).tweak(tweak)))
+        });
+        by_char.insert(first, face);
+    }
+    let (name, data) = by_char.get(&first)?.clone()?;
+    Some(FontInsert::new(
+        &name,
+        data,
+        vec![InsertFontFamily { family: request.family.clone(), priority: FontPriority::Lowest }],
+    ))
+}
+
+/// The file and face index of a font with `c`.
+#[cfg(target_os = "linux")]
+fn find_face(c: char) -> Option<(String, u32)> {
+    let pattern = format!("sans-serif:charset={:x}", u32::from(c));
+    let output = std::process::Command::new("fc-match").args(["-f", "%{index} %{file}", &pattern]).output().ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let (index, path) = text.split_once(' ')?;
+    // The high half picks a named instance of a variable font.
+    Some((path.to_owned(), index.parse::<u32>().ok()? & 0xffff))
+}
+
+#[cfg(not(target_os = "linux"))]
 fn fallback(request: &FallbackRequest<'_>) -> Option<FontInsert> {
     static SEGOE: OnceLock<Option<Arc<Vec<u8>>>> = OnceLock::new();
     static SYMBOL: OnceLock<Option<Arc<Vec<u8>>>> = OnceLock::new();

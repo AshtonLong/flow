@@ -17,6 +17,7 @@ pub fn ui(ui: &mut Ui, cx: &mut Cx<'_>) {
     let default = HotkeysConfig::default().hold_to_talk;
     step_heading(ui, "Set your hotkey", "Hold it to talk, release it and the text is typed wherever your cursor is.");
     ui.add_space(20.0);
+    crate::pages::hotkeys::hook_notice(ui, cx);
     // `card mt-5 flex min-h-16 items-center justify-between gap-4 px-4 py-3`
     card(ui, Margin::symmetric(16, 12), |ui| {
         let id = Id::unique("flow-onboarding-hotkey");

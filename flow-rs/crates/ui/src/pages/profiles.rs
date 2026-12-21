@@ -90,6 +90,17 @@ impl Page for Profiles {
             Some("Change how Flow behaves in particular apps, matched by program name or window title."),
         );
 
+        #[cfg(target_os = "linux")]
+        // Tests must not depend on the session they are run in.
+        if !cfg!(test) && crate::platform::wayland_session() {
+            crate::components::Notice::new(
+                crate::components::Tone::Info,
+                "Profiles only apply on X11. You are using Wayland, which does not tell Flow which app has focus.",
+            )
+            .show(ui);
+            ui.add_space(16.0);
+        }
+
         let mut add_new = false;
         let mut card_action: Option<(usize, CardAction)> = None;
         Group::new("Your profiles")

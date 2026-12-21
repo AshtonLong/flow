@@ -4,8 +4,10 @@
 //!
 //! The DLLs are copied from `FLOW_TEST_TRANSCRIBE_DIR` (default: the installed
 //! Electron app's `@transcribe-cpp\win32-x64-cpu-vulkan`) into an `engine`
-//! folder next to the host executable, the layout the app ships with. Models
-//! are read from `FLOW_TEST_MODELS_DIR` (default `%LOCALAPPDATA%\Flow\models`).
+//! folder next to the host executable, the layout the app ships with. On Linux,
+//! run `scripts/stage-engine.sh target/debug` first instead. Models are read from
+//! `FLOW_TEST_MODELS_DIR` (default `%LOCALAPPDATA%\Flow\models`, or
+//! `~/.local/share/flow/models` on Linux).
 
 mod common;
 
@@ -39,7 +41,11 @@ fn install_library() {
     static DONE: OnceLock<()> = OnceLock::new();
     DONE.get_or_init(|| {
         let _ = log::set_logger(&StderrLogger).map(|()| log::set_max_level(log::LevelFilter::Info));
-        let source = std::env::var_os("FLOW_TEST_TRANSCRIBE_DIR").map(PathBuf::from).unwrap_or_else(|| {
+        let source = std::env::var_os("FLOW_TEST_TRANSCRIBE_DIR").map(PathBuf::from);
+        if !cfg!(windows) && source.is_none() {
+            return; // staged by scripts/stage-engine.sh
+        }
+        let source = source.unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join(
                 "Programs\\Flow\\resources\\app.asar.unpacked\\node_modules\\@transcribe-cpp\\win32-x64-cpu-vulkan",
             )
@@ -48,7 +54,7 @@ fn install_library() {
         std::fs::create_dir_all(&target).unwrap();
         for entry in std::fs::read_dir(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display())) {
             let path = entry.unwrap().path();
-            let is_dll = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
+            let is_dll = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(std::env::consts::DLL_EXTENSION));
             if !is_dll {
                 continue;
             }
@@ -73,9 +79,14 @@ fn client() -> Arc<EngineClient> {
 }
 
 fn models_dir() -> PathBuf {
-    std::env::var_os("FLOW_TEST_MODELS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("Flow\\models"))
+    if let Some(dir) = std::env::var_os("FLOW_TEST_MODELS_DIR") {
+        return PathBuf::from(dir);
+    }
+    if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("Flow\\models")
+    } else {
+        PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share/flow/models")
+    }
 }
 
 fn models() -> Vec<(PathBuf, u64)> {

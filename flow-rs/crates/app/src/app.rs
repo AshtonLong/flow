@@ -64,6 +64,9 @@ pub struct App {
     pub session: Arc<DictationSession>,
     pub hook: Arc<InputHook>,
     pub hook_started: AtomicBool,
+    /// The lock screen, or another user's session, is on screen.
+    #[cfg(target_os = "linux")]
+    pub locked: AtomicBool,
     pub platform: Arc<dyn Platform>,
     pub inserter: Arc<Inserter>,
     /// Owned here: in test mode the session gets the fake microphone instead.
@@ -189,6 +192,18 @@ impl App {
         system::quit();
     }
 
+    /// Closes the keyboard while the session is locked. Unlike a Windows hook, the
+    /// Linux one would hear the password being typed, and hotkeys would paste into it.
+    #[cfg(target_os = "linux")]
+    fn listen_while_unlocked(&self, locked: bool) {
+        self.locked.store(locked, Ordering::SeqCst);
+        if locked {
+            self.hook.stop();
+        } else if self.hook_started.load(Ordering::SeqCst) && !crate::test_mode::enabled() && !self.hook.start() {
+            log::error!(target: "input", "the input hook did not come back after the lock screen");
+        }
+    }
+
     async fn dispatch(self: Arc<Self>, msg: AppMsg) {
         match msg {
             AppMsg::Hotkey(event) => self.session.handle_hotkey(event),
@@ -247,7 +262,13 @@ impl App {
                     self.hook.reset();
                     self.session.cancel();
                 }
-                SystemEvent::Locked => self.session.cancel(),
+                SystemEvent::Locked => {
+                    #[cfg(target_os = "linux")]
+                    self.listen_while_unlocked(true);
+                    self.session.cancel();
+                }
+                #[cfg(target_os = "linux")]
+                SystemEvent::Unlocked => self.listen_while_unlocked(false),
                 SystemEvent::SettingsChanged => self.on_theme_changed(),
             },
         }
@@ -348,12 +369,20 @@ pub fn run(args: Vec<String>) -> i32 {
     }
     // Tests drive the session directly: the real keyboard is left alone.
     let hook_started = if test_mode { true } else { app.hook.start() };
-    app.hook_started.store(hook_started, Ordering::Relaxed);
+    app.hook_started.store(hook_started, Ordering::SeqCst);
+    // Started while the screen was locked: the event came before there was a hook to stop.
+    #[cfg(target_os = "linux")]
+    if app.locked.load(Ordering::SeqCst) {
+        app.hook.stop();
+    }
     if !hook_started {
         log::error!(target: "input", "the global input hook failed to start; hotkeys are unavailable");
-        app.degraded
-            .lock()
-            .push(DegradedModule { module: "input hook".into(), effect: "Hotkeys are unavailable".into() });
+        // On Linux this is a permission the user can grant, so show how.
+        let effect = match app.hook.load_error() {
+            Some(reason) if cfg!(target_os = "linux") => format!("Hotkeys are unavailable. {reason}"),
+            _ => "Hotkeys are unavailable".into(),
+        };
+        app.degraded.lock().push(DegradedModule { module: "input hook".into(), effect });
     }
     app.update_tray();
 
@@ -440,7 +469,7 @@ async fn build(
 
     // Optional GPU pack: a CUDA build of the speech library plus the CUDA runtime,
     // dropped into this folder. Without it, GPUs are used through Vulkan.
-    let gpu_library = paths.gpu_pack.join("transcribe.dll");
+    let gpu_library = paths.gpu_pack.join(crate::paths::ENGINE_LIBRARY);
     let has_gpu_pack = gpu_library.is_file();
     if has_gpu_pack {
         log::info!(target: "engine", "using the GPU pack at {}", paths.gpu_pack.display());
@@ -495,9 +524,14 @@ async fn build(
 
     let platform = flow_win::create_platform();
     if !platform.available() {
-        degraded.push(DegradedModule {
-            module: "Win32".into(),
-            effect: "Typing method and per-app profiles are disabled".into(),
+        degraded.push(if cfg!(target_os = "linux") {
+            DegradedModule {
+                module: "uinput".into(),
+                effect: "Transcripts are only copied to the clipboard. Flow needs access to /dev/uinput to paste them."
+                    .into(),
+            }
+        } else {
+            DegradedModule { module: "Win32".into(), effect: "Typing method and per-app profiles are disabled".into() }
         });
     }
 
@@ -673,6 +707,8 @@ async fn build(
         session,
         hook: hook.clone(),
         hook_started: AtomicBool::new(false),
+        #[cfg(target_os = "linux")]
+        locked: AtomicBool::new(false),
         platform,
         inserter,
         capture,

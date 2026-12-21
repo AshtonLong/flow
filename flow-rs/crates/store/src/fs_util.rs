@@ -16,8 +16,15 @@ pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(text)
 }
 
+/// Linux renames over open files, so only a file system that is itself busy counts.
+#[cfg(not(windows))]
+fn is_retryable(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::ResourceBusy | io::ErrorKind::ExecutableFileBusy)
+}
+
 /// Windows errors that Node reports as `EPERM`, `EBUSY` or `EACCES`: a handle held
 /// briefly by an editor, an indexer or a virus scanner.
+#[cfg(windows)]
 fn is_retryable(error: &io::Error) -> bool {
     // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
     matches!(error.raw_os_error(), Some(5 | 32 | 33)) || error.kind() == io::ErrorKind::PermissionDenied
@@ -99,6 +106,17 @@ pub(crate) fn resolve_path(base: &Path, path: &str) -> PathBuf {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
+    #[test]
+    fn resolves_like_node() {
+        let base = Path::new("/home/me/models");
+        assert_eq!(resolve_path(base, "a.gguf"), PathBuf::from("/home/me/models/a.gguf"));
+        assert_eq!(resolve_path(base, "/x/mine.gguf"), PathBuf::from("/x/mine.gguf"));
+        assert_eq!(resolve_path(base, "../b/./c.gguf"), PathBuf::from("/home/me/b/c.gguf"));
+        assert_eq!(resolve_path(base, "../../../../c.gguf"), PathBuf::from("/c.gguf"));
+    }
+
+    #[cfg(windows)]
     #[test]
     fn resolves_like_node() {
         let base = Path::new(r"C:\Users\me\models");

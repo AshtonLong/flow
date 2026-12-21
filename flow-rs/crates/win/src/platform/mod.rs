@@ -1,7 +1,10 @@
 //! Everything OS-specific the dictation path needs: the focused window,
 //! simulated input, the clipboard. Mirrors `src/main/platform/{types,index}.ts`.
 
+#[cfg(target_os = "linux")]
+mod linux;
 mod null;
+#[cfg(windows)]
 mod win32;
 
 use std::sync::Arc;
@@ -10,11 +13,16 @@ use std::time::Duration;
 use flow_core::types::FocusedApp;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(target_os = "linux")]
+pub use linux::{LinuxPlatform, TYPE_CHUNK_CHARS, TYPE_CHUNK_DELAY, VIRTUAL_KEYBOARD_NAME};
 pub use null::NullPlatform;
+#[cfg(windows)]
 pub use win32::{TYPE_CHUNK_CHARS, TYPE_CHUNK_DELAY, Win32Platform};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlatformError {
+    /// Nothing was typed: there is no native layer, or (on Linux) the text has a
+    /// character no key produces. The inserter pastes instead.
     #[error("typing is unavailable on this platform")]
     Unavailable,
     /// UIPI makes SendInput insert nothing when the foreground window is elevated.
@@ -36,9 +44,11 @@ pub trait Platform: Send + Sync {
     /// Best-effort SetForegroundWindow. True when the window ends up in the foreground.
     fn focus_window(&self, window_id: &str) -> bool;
     /// False for the desktop, taskbar/shell windows or no foreground window: there is nowhere to type.
+    /// True for `None` where the focused window cannot be known (Wayland): text goes to whatever has focus.
     fn is_text_target(&self, app: Option<&FocusedApp>) -> bool;
     /// Types text with SendInput `KEYEVENTF_UNICODE` (newlines as Enter), in chunks.
     /// Stops early and returns `Ok` when cancelled; fails if input is blocked.
+    /// On Linux, key presses on a virtual keyboard.
     fn type_text(&self, text: &str, cancel: Option<&CancellationToken>) -> Result<(), PlatformError>;
     /// Presses and releases a shortcut such as `Ctrl+V` or `Ctrl+Shift+V` with SendInput.
     fn send_shortcut(&self, binding: &str) -> bool;
@@ -54,14 +64,21 @@ pub trait Platform: Send + Sync {
     fn write_clipboard_excluded(&self, text: &str) -> bool;
 }
 
-/// The Win32 implementation, else a null implementation with `available() == false`.
+/// The implementation for this OS, else a null implementation with `available() == false`.
 pub fn create_platform() -> Arc<dyn Platform> {
-    if !cfg!(windows) {
-        return Arc::new(NullPlatform::new(format!("no implementation for {}", std::env::consts::OS)));
-    }
-    match Win32Platform::new() {
+    #[cfg(windows)]
+    let platform = Win32Platform::new();
+    #[cfg(target_os = "linux")]
+    let platform = LinuxPlatform::new();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let platform: Result<NullPlatform, PlatformError> =
+        Err(PlatformError::Init(format!("no implementation for {}", std::env::consts::OS)));
+    match platform {
         Ok(platform) => Arc::new(platform),
-        Err(error) => Arc::new(NullPlatform::new(error.to_string())),
+        Err(error) => {
+            log::warn!(target: "platform", "{error}");
+            Arc::new(NullPlatform::new(error.to_string()))
+        }
     }
 }
 
@@ -98,8 +115,8 @@ mod tests {
         #[test]
         fn never_panics_and_returns_a_usable_platform() {
             let platform = create_platform();
-            if !cfg!(windows) {
-                assert!(!platform.available());
+            if cfg!(windows) {
+                assert!(platform.available());
             }
             let _ = platform.self_elevated();
         }

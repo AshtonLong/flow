@@ -7,7 +7,7 @@ use flow_core::hotkeys::{ConflictKind, hotkey_conflicts};
 use flow_core::path;
 
 use super::{Cx, Page};
-use crate::components::{Group, HotkeyRecorder, SettingRow, Toggle, page_header};
+use crate::components::{Group, HotkeyRecorder, Notice, SettingRow, Toggle, Tone, page_header};
 use crate::design::text::{self, TextStyle};
 use crate::design::tokens;
 
@@ -42,6 +42,16 @@ pub fn problem_for(hotkeys: &HotkeysConfig, action: HotkeyAction) -> Option<Stri
     None
 }
 
+/// Says why no hotkey can work, when the global hook could not start. On Linux
+/// that is a permission only the user can grant, so it belongs where they look.
+pub fn hook_notice(ui: &mut Ui, cx: &Cx<'_>) {
+    let failed = cx.app_info.info().and_then(|info| info.degraded.iter().find(|d| d.module == "input hook"));
+    if let Some(failed) = failed.filter(|_| cfg!(target_os = "linux")) {
+        Notice::new(Tone::Warn, &failed.effect).show(ui);
+        ui.add_space(16.0);
+    }
+}
+
 #[derive(Default)]
 pub struct Hotkeys {}
 
@@ -59,6 +69,8 @@ impl Page for Hotkeys {
                  every app, including full-screen ones.",
             ),
         );
+
+        hook_notice(ui, cx);
 
         Group::new("Actions").show(ui, |ui| {
             for action in HotkeyAction::ALL {

@@ -22,6 +22,13 @@ use crate::design::text::{self, TextStyle};
 use crate::design::{Weight, tokens};
 use crate::util::format::error_message;
 
+/// What the update card says before a check has an answer.
+const UPDATE_POLICY: &str = if cfg!(target_os = "linux") {
+    "Flow checks GitHub Releases and tells you when there is a new version to install."
+} else {
+    "Flow checks GitHub Releases and installs signed updates only."
+};
+
 fn methods() -> [SelectOption<InsertMethod>; 2] {
     [SelectOption::new(InsertMethod::Paste, "Paste"), SelectOption::new(InsertMethod::Type, "Type")]
 }
@@ -309,10 +316,7 @@ impl Page for Advanced {
                     }
                 });
             let checking = self.checking.is_some();
-            let updates = self
-                .update
-                .clone()
-                .unwrap_or_else(|| "Flow checks GitHub Releases and installs signed updates only.".to_string());
+            let updates = self.update.clone().unwrap_or_else(|| UPDATE_POLICY.to_string());
             SettingRow::new("Updates", updates).show(ui, |ui| {
                 let label = if checking { "Checking…" } else { "Check for updates" };
                 if Button::new(label).disabled(checking).show(ui).clicked() {
@@ -379,7 +383,11 @@ fn degraded_card(ui: &mut Ui, info: &AppInfo) {
         ui.add_space(2.0);
         text::paragraph(
             ui,
-            "Parts of Flow that could not start on this PC. Reinstalling usually fixes them.",
+            if cfg!(target_os = "linux") {
+                "Parts of Flow that could not start on this PC."
+            } else {
+                "Parts of Flow that could not start on this PC. Reinstalling usually fixes them."
+            },
             TextStyle::CAPTION,
             t.fg_2,
         );
@@ -557,7 +565,7 @@ mod tests {
         p.backend.respond_with(|request| {
             matches!(request, Request::AppCheckUpdates).then(|| Reply::ok(&"Flow 0.1.0 is the latest version."))
         });
-        assert!(p.h.shows("Flow checks GitHub Releases and installs signed updates only."));
+        assert!(p.h.shows(UPDATE_POLICY));
         p.click_text("Check for updates");
         settle(&mut p);
         assert!(p.h.shows("Flow 0.1.0 is the latest version."));

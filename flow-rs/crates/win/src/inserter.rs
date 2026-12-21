@@ -189,8 +189,12 @@ impl Inserter {
         }
 
         if options.method == InsertMethod::Type && platform.available() {
-            platform.type_text(text, cancel)?;
-            return Ok(InsertResult::ok(InsertOutcome::Typed));
+            match platform.type_text(text, cancel) {
+                Ok(()) => return Ok(InsertResult::ok(InsertOutcome::Typed)),
+                // Nothing was typed: Linux has no key for one of the characters. Pasting can still place it.
+                Err(PlatformError::Unavailable) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         self.paste(text, options)
     }
@@ -202,9 +206,11 @@ impl Inserter {
         if !platform.available() {
             return None;
         }
-        let Some(target) = target.filter(|t| platform.is_text_target(Some(t))) else {
+        if !platform.is_text_target(target) {
             return Some(InsertFailure::NoTarget);
-        };
+        }
+        // No window is known, yet text can be placed: Wayland does not say what has focus.
+        let target = target?;
         if !platform.is_window_alive(&target.window_id) {
             return Some(InsertFailure::TargetClosed);
         }
@@ -514,6 +520,10 @@ mod tests {
         held_modifiers: HashSet<String>,
         release_during_wait: bool,
         type_error: bool,
+        /// Like Linux, given text with a character no key produces.
+        untypable: bool,
+        /// Like Wayland: the focused window is never known, and `None` is a text target.
+        focus_unknown: bool,
         send_panics: bool,
         /// The cancel token `type_text` was given.
         type_cancel: Option<CancellationToken>,
@@ -547,6 +557,8 @@ mod tests {
                     held_modifiers: HashSet::new(),
                     release_during_wait: true,
                     type_error: false,
+                    untypable: false,
+                    focus_unknown: false,
                     send_panics: false,
                     type_cancel: None,
                 }),
@@ -570,6 +582,9 @@ mod tests {
         }
         fn get_focused_app(&self) -> Option<FocusedApp> {
             let state = self.state.lock();
+            if state.focus_unknown {
+                return None;
+            }
             state.foreground.as_ref().and_then(|id| state.windows.get(id).cloned())
         }
         fn is_window_alive(&self, window_id: &str) -> bool {
@@ -585,13 +600,17 @@ mod tests {
             true
         }
         fn is_text_target(&self, app: Option<&FocusedApp>) -> bool {
-            app.is_some_and(|app| !self.state.lock().shell_windows.contains(&app.window_id))
+            let state = self.state.lock();
+            app.map_or(state.focus_unknown, |app| !state.shell_windows.contains(&app.window_id))
         }
         fn type_text(&self, text: &str, cancel: Option<&CancellationToken>) -> Result<(), PlatformError> {
             self.trace(format!("type:{text}"));
             self.state.lock().type_cancel = cancel.cloned();
             if self.state.lock().type_error {
                 return Err(PlatformError::Blocked);
+            }
+            if self.state.lock().untypable {
+                return Err(PlatformError::Unavailable);
             }
             if cancel.is_some_and(CancellationToken::is_cancelled) {
                 return Ok(());
@@ -1225,6 +1244,17 @@ mod tests {
         }
 
         #[test]
+        fn pastes_text_that_has_a_character_no_key_produces() {
+            let w = setup();
+            w.plat().untypable = true;
+            w.clipboard.set(&[(TEXT, "previous")]);
+            let result = w.insert("naïve \u{1F44B}", type_());
+            assert_eq!(result, pasted());
+            assert_eq!(w.received(), strings(&["100:naïve \u{1F44B}"]));
+            assert_eq!(w.clipboard.text(), "previous");
+        }
+
+        #[test]
         fn falls_back_to_paste_when_the_platform_is_unavailable() {
             let w = setup();
             w.plat().available = false;
@@ -1233,6 +1263,21 @@ mod tests {
             assert_eq!(result, pasted());
             assert!(w.trace().contains(&"tap:Ctrl+V".to_string()));
             assert!(!w.trace().contains(&"type:hello".to_string()));
+        }
+    }
+
+    mod unknown_focus {
+        use super::*;
+
+        #[test]
+        fn inserts_into_whatever_has_focus_when_the_platform_cannot_tell() {
+            let w = setup();
+            w.plat().focus_unknown = true;
+            let no_target = |options: InsertOptions| InsertOptions { target: None, ..options };
+            assert_eq!(w.insert("a", no_target(paste())), pasted());
+            assert_eq!(w.insert("b", no_target(type_())), typed());
+            assert_eq!(w.received(), strings(&["100:a", "100:b"]));
+            assert!(!w.trace().iter().any(|line| line.starts_with("focus:")));
         }
     }
 

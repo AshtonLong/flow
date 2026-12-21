@@ -13,6 +13,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
+#[cfg(not(windows))]
+use cpal::{BufferSize, SupportedBufferSize};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use flow_core::types::CaptureErrorReason;
 use parking_lot::{Condvar, Mutex};
@@ -75,6 +77,19 @@ pub(crate) struct Mic {
     stream: Option<cpal::Stream>,
     shared: Arc<Shared>,
     id: u64,
+    /// The default device this was opened on, when it was opened as the default.
+    #[cfg(not(windows))]
+    default_id: Option<String>,
+}
+
+/// 20 ms, within what the device takes. Left to itself PulseAudio delivers two
+/// seconds at a time, and whatever is still on its way when a recording ends is lost.
+#[cfg(not(windows))]
+fn short_buffer(supported: &SupportedBufferSize, sample_rate: u32) -> BufferSize {
+    match *supported {
+        SupportedBufferSize::Range { min, max } => BufferSize::Fixed((sample_rate / 50).clamp(min, max.max(min))),
+        SupportedBufferSize::Unknown => BufferSize::Default,
+    }
 }
 
 impl Mic {
@@ -88,6 +103,8 @@ impl Mic {
     ) -> Result<Self, CaptureError> {
         com::ensure();
         let (dev, follows_default) = devices::resolve(device)?;
+        #[cfg(not(windows))]
+        let default_id = if follows_default { dev.id().ok().map(|id| id.id().to_string()) } else { None };
         let config = dev.default_input_config().map_err(|e| error::from_cpal(&e))?;
         let format = config.sample_format();
         if !supported(format) {
@@ -96,7 +113,12 @@ impl Mic {
                 format!("Unsupported microphone format: {format}"),
             ));
         }
-        let stream_config = config.config();
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut stream_config = config.config();
+        #[cfg(not(windows))]
+        {
+            stream_config.buffer_size = short_buffer(config.buffer_size(), config.sample_rate());
+        }
         let gain_key = devices::device_key(device);
         let gain = GAINS.lock().get(&gain_key).copied().unwrap_or(0.0);
         let pipeline = Pipeline::new(stream_config.sample_rate, stream_config.channels as usize, gain)
@@ -142,7 +164,26 @@ impl Mic {
             stream_config.channels,
             if follows_default { " (system default)" } else { "" }
         );
-        Ok(Self { stream: Some(stream), shared, id })
+        Ok(Self {
+            stream: Some(stream),
+            shared,
+            id,
+            #[cfg(not(windows))]
+            default_id,
+        })
+    }
+
+    /// Opened as the default microphone, and another one is the default now.
+    /// Windows announces that change instead (`DeviceWatcher`).
+    pub(crate) fn outdated(&self) -> bool {
+        #[cfg(not(windows))]
+        {
+            self.default_id.is_some() && self.default_id != devices::default_id()
+        }
+        #[cfg(windows)]
+        {
+            false
+        }
     }
 
     pub(crate) fn id(&self) -> u64 {

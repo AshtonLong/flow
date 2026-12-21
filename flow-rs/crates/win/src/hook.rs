@@ -1,16 +1,15 @@
-//! The global input hook: `WH_KEYBOARD_LL` and `WH_MOUSE_LL` events, mapped to
-//! key ids and fed to the hotkey matcher. Events are compared against the
-//! bindings and discarded; nothing is stored or logged. Mirrors
+//! The global input hook: `WH_KEYBOARD_LL` and `WH_MOUSE_LL` events (evdev events
+//! on Linux), mapped to key ids and fed to the hotkey matcher. Events are compared
+//! against the bindings and discarded; nothing is stored or logged. Mirrors
 //! `src/main/input/hook.ts`.
 //!
-//! Two threads. The hook thread installs the hooks and runs their message loop;
-//! its hook procedures only map the event, push it on a channel and pass it on
-//! (`CallNextHookEx`), so no key is ever swallowed or delayed. The processing
+//! Two threads. The hook thread is the backend's (`hook/win32.rs`,
+//! `hook/linux.rs`): it only maps each event and pushes it on a channel, so no
+//! key is ever swallowed or delayed. The processing
 //! thread owns everything else: the matcher, the "verify held keys" timer
 //! (which runs only while keys are held), binding capture for the settings
 //! recorder, suspension and the Start-menu mask.
 
-use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle, ThreadId};
@@ -21,18 +20,23 @@ use flow_core::config::{HotkeyAction, HotkeysConfig};
 use flow_core::hotkeys::{KeyId, binding_from_keys, format_binding, is_modifier_token, parse_binding};
 use flow_core::matcher::{HotkeyEvent, HotkeyMatcher, KeyProbe, MatcherOptions};
 use parking_lot::{Mutex, ReentrantMutex};
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
-    PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_QUIT,
-};
-use windows::core::PCWSTR;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+mod win32;
+
+#[cfg(target_os = "linux")]
+pub use linux::{EvdevHookBackend, INPUT_PERMISSION_ERROR};
+#[cfg(windows)]
+pub use win32::Win32HookBackend;
 
 pub use crate::keymap::InputEvent;
-use crate::keymap::{map_keyboard_event, map_mouse_event};
+
+#[cfg(target_os = "linux")]
+type SystemHookBackend = EvdevHookBackend;
+#[cfg(windows)]
+type SystemHookBackend = Win32HookBackend;
 
 /// While keys are held, how often they are checked against the OS for missed releases.
 pub const VERIFY_INTERVAL: Duration = Duration::from_millis(250);
@@ -270,9 +274,10 @@ pub struct InputHook {
 }
 
 impl InputHook {
-    /// A hook over the real `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hooks. Inert until [`InputHook::start`].
+    /// A hook over the real `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hooks, or the evdev
+    /// devices on Linux. Inert until [`InputHook::start`].
     pub fn new(deps: InputHookDeps, on_hotkey: Arc<dyn Fn(HotkeyEvent) + Send + Sync>) -> Arc<Self> {
-        Self::with_backend(deps, on_hotkey, Arc::new(Win32HookBackend::default()), VERIFY_INTERVAL)
+        Self::with_backend(deps, on_hotkey, Arc::new(SystemHookBackend::default()), VERIFY_INTERVAL)
     }
 
     /// Test seam: supplies the input source and the verify interval.
@@ -457,144 +462,101 @@ impl Drop for InputHook {
     }
 }
 
-// ── The real hooks ───────────────────────────────────────────────────────────
-
-thread_local! {
-    /// The hook thread's sink. Hook procedures run on the thread that installed them.
-    static SINK: RefCell<Option<InputSink>> = const { RefCell::new(None) };
-}
-
-fn deliver(input: InputEvent) {
-    SINK.with(|sink| {
-        if let Ok(sink) = sink.try_borrow()
-            && let Some(sink) = sink.as_ref()
-        {
-            sink(input);
-        }
-    });
-}
-
-unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 && lparam.0 != 0 {
-        // SAFETY: for HC_ACTION, lParam points to a KBDLLHOOKSTRUCT owned by the system for this call.
-        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        if let Some(input) =
-            map_keyboard_event(wparam.0 as u32, info.vkCode, info.scanCode, info.flags.0, info.dwExtraInfo)
-        {
-            deliver(input);
-        }
-    }
-    // Never swallow input: every event goes on to the next hook and the app.
-    unsafe { CallNextHookEx(None, code, wparam, lparam) }
-}
-
-unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 && lparam.0 != 0 {
-        // SAFETY: for HC_ACTION, lParam points to an MSLLHOOKSTRUCT owned by the system for this call.
-        let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        if let Some(input) = map_mouse_event(wparam.0 as u32, info.mouseData, info.dwExtraInfo) {
-            deliver(input);
-        }
-    }
-    unsafe { CallNextHookEx(None, code, wparam, lparam) }
-}
-
-struct HookThread {
-    thread_id: u32,
-    handle: JoinHandle<()>,
-}
-
-/// `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on a dedicated thread with its own message loop.
-#[derive(Default)]
-pub struct Win32HookBackend {
-    thread: Mutex<Option<HookThread>>,
-}
-
-fn hook_thread(sink: InputSink, ready: Sender<Result<u32, String>>) {
-    SINK.with(|slot| *slot.borrow_mut() = Some(sink));
-    unsafe {
-        // Make sure this thread has a message queue before anyone posts WM_QUIT to it.
-        let mut msg = MSG::default();
-        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-        let module = GetModuleHandleW(PCWSTR::null()).ok().map(|m| HINSTANCE(m.0));
-        let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0);
-        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0);
-        let (keyboard, mouse): (HHOOK, HHOOK) = match (keyboard, mouse) {
-            (Ok(keyboard), Ok(mouse)) => (keyboard, mouse),
-            (keyboard, mouse) => {
-                let message =
-                    [&keyboard, &mouse].iter().find_map(|r| r.as_ref().err().map(|e| e.message())).unwrap_or_default();
-                for hook in [keyboard, mouse].into_iter().flatten() {
-                    let _ = UnhookWindowsHookEx(hook);
-                }
-                let _ = ready.send(Err(format!("SetWindowsHookEx failed: {message}")));
-                return;
-            }
-        };
-        let _ = ready.send(Ok(GetCurrentThreadId()));
-        // Low-level hooks are called through this thread's message loop.
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        let _ = UnhookWindowsHookEx(keyboard);
-        let _ = UnhookWindowsHookEx(mouse);
-    }
-    SINK.with(|slot| *slot.borrow_mut() = None);
-}
-
-impl HookBackend for Win32HookBackend {
-    fn start(&self, sink: InputSink) -> Result<(), String> {
-        let mut slot = self.thread.lock();
-        if slot.is_some() {
-            return Ok(());
-        }
-        let (ready, started) = crossbeam_channel::bounded(1);
-        let handle = thread::Builder::new()
-            .name("flow-input-hook".into())
-            .spawn(move || hook_thread(sink, ready))
-            .map_err(|e| e.to_string())?;
-        match started.recv() {
-            Ok(Ok(thread_id)) => {
-                *slot = Some(HookThread { thread_id, handle });
-                Ok(())
-            }
-            Ok(Err(error)) => {
-                let _ = handle.join();
-                Err(error)
-            }
-            Err(_) => {
-                let _ = handle.join();
-                Err("the hook thread exited".into())
-            }
-        }
-    }
-
-    fn stop(&self) {
-        let Some(hook) = self.thread.lock().take() else { return };
-        // The queue exists (see hook_thread), so the post only fails if the thread is gone.
-        if unsafe { PostThreadMessageW(hook.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok() {
-            let _ = hook.handle.join();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use windows::Win32::UI::WindowsAndMessaging::{
-        LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_XBUTTONDOWN,
-        WM_XBUTTONUP,
-    };
-
     use super::*;
-    use crate::injected::INJECT_TAG;
-    use crate::vk::{is_extended_key, vk_from_key_id};
 
-    /// Stands in for the low-level hooks: tests push Win32-shaped events through
-    /// the same mapping the hook procedures use.
+    /// Who produced an event.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Source {
+        User,
+        /// Input this process simulated.
+        Flow,
+        /// Input simulated by AutoHotkey, ydotool and the like.
+        OtherSoftware,
+    }
+
+    /// Raw events in the shape the OS delivers them, through the mapping the real hook uses.
+    #[cfg(windows)]
+    mod raw {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+            WM_XBUTTONDOWN, WM_XBUTTONUP,
+        };
+
+        use super::{InputEvent, Source};
+        use crate::injected::INJECT_TAG;
+        use crate::keymap::{map_keyboard_event, map_mouse_event};
+        use crate::vk::{is_extended_key, vk_from_key_id};
+
+        pub fn key(key: &str, down: bool, source: Source) -> Option<InputEvent> {
+            let vk = vk_from_key_id(key).unwrap_or_else(|| panic!("{key} has no virtual key"));
+            let extra_info = match source {
+                Source::User => 0,
+                Source::Flow => INJECT_TAG,
+                Source::OtherSoftware => 0xFFC3_C3C3,
+            };
+            let mut flags = if is_extended_key(key) { LLKHF_EXTENDED.0 } else { 0 };
+            if !down {
+                flags |= LLKHF_UP.0;
+            }
+            if extra_info != 0 {
+                flags |= LLKHF_INJECTED.0;
+            }
+            let message = if down { WM_KEYDOWN } else { WM_KEYUP };
+            map_keyboard_event(message, u32::from(vk), 0, flags, extra_info)
+        }
+
+        pub fn left_click(down: bool) -> Option<InputEvent> {
+            map_mouse_event(if down { WM_LBUTTONDOWN } else { WM_LBUTTONUP }, 0, 0)
+        }
+
+        pub fn back_button(down: bool) -> Option<InputEvent> {
+            map_mouse_event(if down { WM_XBUTTONDOWN } else { WM_XBUTTONUP }, 1 << 16, 0)
+        }
+
+        /// Volume mute, and VK_PACKET (an injected Unicode character).
+        pub fn keys_without_an_id() -> Vec<Option<InputEvent>> {
+            [(WM_KEYDOWN, 0xad), (WM_KEYDOWN, 0xe7), (WM_KEYUP, 0xe7)]
+                .into_iter()
+                .map(|(message, vk)| map_keyboard_event(message, vk, 0, 0, 0))
+                .collect()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    mod raw {
+        use evdev::KeyCode;
+
+        use super::super::linux::tests::map_key;
+        use super::{InputEvent, Source};
+        use crate::keymap::evdev_codes;
+
+        pub fn key(key: &str, down: bool, source: Source) -> Option<InputEvent> {
+            let code = evdev_codes(key).next().unwrap_or_else(|| panic!("{key} has no evdev code"));
+            // The hook never opens Flow's own virtual keyboard; other software's are read like any keyboard.
+            if source == Source::Flow { None } else { map_key(code, i32::from(down)) }
+        }
+
+        pub fn left_click(down: bool) -> Option<InputEvent> {
+            map_key(KeyCode::BTN_LEFT, i32::from(down))
+        }
+
+        pub fn back_button(down: bool) -> Option<InputEvent> {
+            map_key(KeyCode::BTN_SIDE, i32::from(down))
+        }
+
+        /// Volume mute, and an unknown key.
+        pub fn keys_without_an_id() -> Vec<Option<InputEvent>> {
+            vec![map_key(KeyCode::KEY_MUTE, 1), map_key(KeyCode::KEY_UNKNOWN, 1), map_key(KeyCode::KEY_UNKNOWN, 0)]
+        }
+    }
+
+    /// Stands in for the OS hook: tests push raw events through the same mapping
+    /// the real one uses.
     #[derive(Default)]
     struct FakeBackend {
         sink: Mutex<Option<InputSink>>,
@@ -630,22 +592,6 @@ mod tests {
                 sink(input);
             }
         }
-        /// A physical key event, tagged with `extra_info`.
-        fn key(&self, key: &str, down: bool, extra_info: usize) {
-            let vk = vk_from_key_id(key).unwrap_or_else(|| panic!("{key} has no virtual key"));
-            let mut flags = if is_extended_key(key) { LLKHF_EXTENDED.0 } else { 0 };
-            if !down {
-                flags |= LLKHF_UP.0;
-            }
-            if extra_info != 0 {
-                flags |= LLKHF_INJECTED.0;
-            }
-            let message = if down { WM_KEYDOWN } else { WM_KEYUP };
-            self.emit(map_keyboard_event(message, u32::from(vk), 0, flags, extra_info));
-        }
-        fn mouse(&self, message: u32, mouse_data: u32) {
-            self.emit(map_mouse_event(message, mouse_data, 0));
-        }
     }
 
     struct T {
@@ -659,25 +605,20 @@ mod tests {
             std::mem::take(&mut *self.events.lock())
         }
         fn press(&self, key: &str) {
-            self.backend.key(key, true, 0);
+            self.backend.emit(raw::key(key, true, Source::User));
             self.hook.flush();
         }
         fn release(&self, key: &str) {
-            self.backend.key(key, false, 0);
+            self.backend.emit(raw::key(key, false, Source::User));
             self.hook.flush();
         }
         /// The echo of a key this process injected.
         fn injected(&self, key: &str, down: bool) {
-            self.backend.key(key, down, INJECT_TAG);
+            self.backend.emit(raw::key(key, down, Source::Flow));
             self.hook.flush();
         }
-        fn mouse(&self, message: u32, button: u32) {
-            self.backend.mouse(message, button << 16);
-            self.hook.flush();
-        }
-        fn raw_key(&self, vk: u32, down: bool) {
-            let message = if down { WM_KEYDOWN } else { WM_KEYUP };
-            self.backend.emit(map_keyboard_event(message, vk, 0, 0, 0));
+        fn emit(&self, input: Option<InputEvent>) {
+            self.backend.emit(input);
             self.hook.flush();
         }
     }
@@ -786,14 +727,12 @@ mod tests {
             let t = setup(InputHookDeps::default());
             t.hook.set_bindings(&bindings("Mouse4"));
             t.hook.start();
-            t.mouse(WM_XBUTTONDOWN, 1);
+            t.emit(raw::back_button(true));
             // Clicking, a media key and an id-less key during the hold do not abort it.
-            t.mouse(WM_LBUTTONDOWN, 0);
-            t.mouse(WM_LBUTTONUP, 0);
-            t.raw_key(0xad, true); // volume mute
-            t.raw_key(0xe7, true); // VK_PACKET: an injected Unicode character
-            t.raw_key(0xe7, false);
-            t.mouse(WM_XBUTTONUP, 1);
+            t.emit(raw::left_click(true));
+            t.emit(raw::left_click(false));
+            raw::keys_without_an_id().into_iter().for_each(|input| t.emit(input));
+            t.emit(raw::back_button(false));
             assert_eq!(t.take(), vec![START, END]);
         }
 
@@ -963,9 +902,8 @@ mod tests {
             let t = setup(InputHookDeps::default());
             t.hook.start();
             // AutoHotkey, remote desktop, on-screen keyboards: injected, but not by us.
-            t.backend.key("LCtrl", true, 0xFFC3_C3C3);
-            t.backend.key("LWin", true, 0xFFC3_C3C3);
-            t.hook.flush();
+            t.emit(raw::key("LCtrl", true, Source::OtherSoftware));
+            t.emit(raw::key("LWin", true, Source::OtherSoftware));
             assert_eq!(t.take(), vec![START]);
         }
     }
@@ -1025,8 +963,8 @@ mod tests {
             assert_eq!(result(&rx), Some(Some("RCtrl".into())));
 
             let (rx, _) = capture(&t);
-            t.mouse(WM_XBUTTONDOWN, 1);
-            t.mouse(WM_XBUTTONUP, 1);
+            t.emit(raw::back_button(true));
+            t.emit(raw::back_button(false));
             assert_eq!(result(&rx), Some(Some("Mouse4".into())));
 
             let (rx, _) = capture(&t);
@@ -1058,8 +996,8 @@ mod tests {
             t.press("Enter");
             let (rx, _) = capture(&t);
             t.release("Enter");
-            t.mouse(WM_LBUTTONDOWN, 0);
-            t.mouse(WM_LBUTTONUP, 0);
+            t.emit(raw::left_click(true));
+            t.emit(raw::left_click(false));
             t.press("F9");
             t.release("F9");
             assert_eq!(result(&rx), Some(Some("F9".into())));
@@ -1195,14 +1133,5 @@ mod tests {
         assert_eq!(chord_text(&["RCtrl".into()]), "RCtrl");
         assert_eq!(chord_text(&["LWin".into(), "LCtrl".into()]), "Ctrl+Win");
         assert_eq!(chord_text(&["Mouse5".into()]), "Mouse5");
-    }
-
-    /// The real hook backend's lifecycle, without installing anything: stopping
-    /// a backend that never started is a no-op.
-    #[test]
-    fn win32_backend_stop_without_start_is_harmless() {
-        let backend = Win32HookBackend::default();
-        backend.stop();
-        backend.stop();
     }
 }

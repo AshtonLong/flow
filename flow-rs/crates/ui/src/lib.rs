@@ -46,7 +46,8 @@ pub use shell::RunOptions;
 pub fn run(backend: Arc<dyn Backend>, options: RunOptions) -> i32 {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Flow")
-        .with_app_id("Flow")
+        // On Linux this is the desktop entry's name, which gives the window its icon.
+        .with_app_id(if cfg!(target_os = "linux") { "computer.flow.dictation" } else { "Flow" })
         .with_inner_size([1000.0, 700.0])
         .with_min_inner_size([860.0, 560.0])
         // Flow draws its own title strip and caption buttons.

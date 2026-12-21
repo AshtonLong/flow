@@ -17,6 +17,12 @@ crossbeam-channel = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
 
+# PipeWire and PulseAudio both speak this protocol. The client is pure Rust; ALSA
+# stays as the fallback when neither runs.
+[target.'cfg(target_os = "linux")'.dependencies.cpal]
+workspace = true
+features = ["pulseaudio"]
+
 # `#[implement]` (IMMNotificationClient) expands to `windows_core` paths. Already
 # in the workspace through cpal.
 [target.'cfg(windows)'.dependencies.windows-core]

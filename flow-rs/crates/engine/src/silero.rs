@@ -257,8 +257,8 @@ fn conv1d_relu(conv: &Conv, input: &[f32], steps: usize, cols: &mut Vec<f32>, ou
         }
     }
     out.clear();
-    for o in 0..conv.cout {
-        out.extend(std::iter::repeat_n(conv.bias[o], out_steps));
+    for &bias in &conv.bias[..conv.cout] {
+        out.extend(std::iter::repeat_n(bias, out_steps));
     }
     // SAFETY: weight is [cout, cin * 3], cols is [cin * 3, out_steps], out is [cout, out_steps].
     unsafe {

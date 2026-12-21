@@ -51,7 +51,19 @@ fn usage() -> (u64, usize) {
     }
 }
 
-#[cfg(not(windows))]
+/// Nanoseconds of CPU time this process's threads have used, and its resident set.
+#[cfg(target_os = "linux")]
+fn usage() -> (u64, usize) {
+    let first = |text: String| text.split_whitespace().next().and_then(|n| n.parse::<u64>().ok());
+    let threads = std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten();
+    let nanos =
+        threads.filter_map(|t| std::fs::read_to_string(t.path().join("schedstat")).ok()).filter_map(first).sum();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let resident = status.lines().find_map(|l| l.strip_prefix("VmRSS:")).and_then(|kb| first(kb.to_string()));
+    (nanos, resident.unwrap_or(0) as usize * 1024)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn usage() -> (u64, usize) {
     (0, 0)
 }
@@ -64,7 +76,7 @@ fn cycles_per_second() -> f64 {
         std::hint::spin_loop();
     }
     let (c1, _) = usage();
-    (c1 - c0) as f64 / t0.elapsed().as_secs_f64()
+    c1.saturating_sub(c0) as f64 / t0.elapsed().as_secs_f64()
 }
 
 static RATE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
@@ -76,7 +88,7 @@ fn measure(label: &str, wait: Duration) {
     let t0 = Instant::now();
     std::thread::sleep(wait);
     let (c1, ws) = usage();
-    let cpu = (c1 - c0) as f64 / rate / t0.elapsed().as_secs_f64() * 100.0;
+    let cpu = c1.saturating_sub(c0) as f64 / rate / t0.elapsed().as_secs_f64() * 100.0;
     println!("{label:<46} CPU {cpu:5.2} % of one core, working set {:.1} MB", ws as f64 / 1_048_576.0);
 }
 

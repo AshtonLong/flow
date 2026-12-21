@@ -40,6 +40,9 @@ pub fn level_meter(ui: &mut Ui, level: f32) -> Response {
 pub fn capture_help(error: &CaptureError) -> String {
     match error.reason {
         CaptureErrorReason::DeviceMissing => "This microphone is not connected. Plug it in, or pick another one.".into(),
+        CaptureErrorReason::Permission if cfg!(target_os = "linux") => {
+            "Your system is blocking microphone access. Check that your user may use the sound devices.".into()
+        }
         CaptureErrorReason::Permission => "Windows is blocking microphone access. In Windows Settings, open Privacy & security > Microphone and allow desktop apps.".into(),
         CaptureErrorReason::Busy => "Another app has exclusive use of this microphone. Close it, then try again.".into(),
         CaptureErrorReason::Unknown if !error.message.is_empty() => {
