@@ -17,6 +17,26 @@ command=$HOME/.local/bin/flow-dictation
 entry=$data/applications/$id.desktop
 icon=$data/icons/hicolor/256x256/apps/$id.png
 
+# Keep the process name Flow, even when started as flow-dictation.
+launcher() {
+  printf '#!/bin/sh\nexec "%s/Flow" "$@"\n' "${1:-\$HOME/.local/lib/flow}"
+}
+
+# A different program may already use ~/.local/lib/flow. Only replace or
+# remove an installation we recognize, and never follow a directory symlink.
+if [[ -L "$app" || ( -e "$app" && ( ! -f "$app/install.sh" || ! -f "$app/70-flow-uinput.rules" ) ) ]]; then
+  echo "Cannot identify $app as a Flow installation. Leaving it untouched." >&2
+  exit 1
+fi
+if [[ -e "$command" || -L "$command" ]]; then
+  # Early builds put the absolute installation path in the launcher.
+  if [[ -L "$command" || ! -f "$command" || ! -f "$app/install.sh" ]] ||
+     { ! launcher | cmp -s - "$command" && ! launcher "$app" | cmp -s - "$command"; }; then
+    echo "A different command already exists at $command. Leaving it untouched." >&2
+    exit 1
+  fi
+fi
+
 refresh_menu() {
   if command -v update-desktop-database >/dev/null; then
     update-desktop-database -q "$data/applications" || true
@@ -38,6 +58,10 @@ if running; then
 fi
 
 if [[ "${1:-}" == --uninstall ]]; then
+  if [[ ! -d "$app" ]]; then
+    echo "Flow is not installed in $app."
+    exit 0
+  fi
   rm -rf "$app"
   rm -f "$command" "$entry" "$icon" "$config/autostart/$id.desktop"
   refresh_menu
@@ -50,7 +74,7 @@ elif [[ $# -gt 0 ]]; then
   exit 2
 fi
 
-for part in Flow engine resources licenses LICENSE; do
+for part in Flow engine resources/icons/icon.png licenses LICENSE 70-flow-uinput.rules; do
   if [[ ! -e "$here/$part" ]]; then
     echo "$here/$part is missing. Run this from the unpacked download." >&2
     exit 1
@@ -59,16 +83,16 @@ done
 
 # Copy next to the old version first, so a failed copy leaves it working.
 mkdir -p "$(dirname "$app")"
-rm -rf "$app.new"
-mkdir "$app.new"
-cp -R "$here"/{Flow,engine,resources,licenses,LICENSE,install.sh,70-flow-uinput.rules} "$app.new/"
+stage=$(mktemp -d "$app.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+cp -R "$here"/{Flow,engine,resources,licenses,LICENSE,install.sh,70-flow-uinput.rules} "$stage/"
 rm -rf "$app"
-mv "$app.new" "$app"
+mv -T "$stage" "$app"
+trap - EXIT
 
 mkdir -p "$(dirname "$command")" "$(dirname "$entry")" "$(dirname "$icon")"
-# A script rather than a link, so the process is always called Flow.
 rm -f "$command"
-printf '#!/bin/sh\nexec "%s/Flow" "$@"\n' "$app" >"$command"
+launcher >"$command"
 chmod +x "$command"
 cp "$app/resources/icons/icon.png" "$icon"
 cat >"$entry" <<DESKTOP
@@ -90,7 +114,7 @@ echo "Start it from your applications menu, or run: $command"
 
 steps=()
 if [[ " $(id -nG) " != *" input "* ]]; then
-  steps+=("sudo usermod -aG input $USER")
+  steps+=("sudo usermod -aG input $(id -un)")
 fi
 if [[ ! -w /dev/uinput ]]; then
   steps+=("sudo install -m 644 '$app/70-flow-uinput.rules' /etc/udev/rules.d/")
