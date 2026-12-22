@@ -112,8 +112,11 @@ fn smallest() -> Option<PathBuf> {
     models().into_iter().next().map(|(p, _)| p)
 }
 
-fn parakeet() -> Option<PathBuf> {
-    models().into_iter().map(|(p, _)| p).find(|p| p.to_string_lossy().to_lowercase().contains("parakeet"))
+fn model_for(family: &str) -> Option<PathBuf> {
+    models()
+        .into_iter()
+        .map(|(p, _)| p)
+        .find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().contains(family)))
 }
 
 fn words(text: &str) -> String {
@@ -190,7 +193,7 @@ async fn transcribes_jfk_with_the_smallest_model() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs transcribe.dll and the Parakeet model"]
 async fn transcribes_jfk_with_parakeet() {
-    let Some(path) = parakeet() else { return eprintln!("no Parakeet model in {}", models_dir().display()) };
+    let Some(path) = model_for("parakeet") else { return eprintln!("no Parakeet model in {}", models_dir().display()) };
     for device in [EngineDevice::Auto, EngineDevice::Cpu] {
         let client = client();
         transcribe_jfk(&client, &model_ref(&path, device)).await;
@@ -234,10 +237,12 @@ async fn cancel_mid_way(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs transcribe.dll and a model"]
+#[ignore = "needs the staged engine and the Moonshine model"]
 async fn cancels_a_transcription_mid_way() {
     // Moonshine polls the abort callback during an offline run.
-    let Some(path) = smallest() else { return };
+    let Some(path) = model_for("moonshine") else {
+        return eprintln!("no Moonshine model in {}", models_dir().display());
+    };
     let client = client();
     let model = model_ref(&path, EngineDevice::Cpu);
     let (full_ms, outcome, ms) = cancel_mid_way(&client, &model).await;
@@ -257,7 +262,7 @@ async fn cancels_a_transcription_mid_way() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs transcribe.dll and the Parakeet model"]
 async fn parakeet_cancellation() {
-    let Some(path) = parakeet() else { return };
+    let Some(path) = model_for("parakeet") else { return };
     let client = client();
     let (_, outcome, _) = cancel_mid_way(&client, &model_ref(&path, EngineDevice::Cpu)).await;
     match outcome {
