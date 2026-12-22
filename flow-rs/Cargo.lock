@@ -1491,7 +1491,7 @@ dependencies = [
 
 [[package]]
 name = "flow"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1529,7 +1529,7 @@ dependencies = [
 
 [[package]]
 name = "flow-audio"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cpal",
  "crossbeam-channel",
@@ -1546,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "flow-cloud"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flow-core",
  "log",
@@ -1561,7 +1561,7 @@ dependencies = [
 
 [[package]]
 name = "flow-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1583,7 +1583,7 @@ dependencies = [
 
 [[package]]
 name = "flow-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flow-core",
  "libc",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "flow-shell"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cpal",
  "crossbeam-channel",
@@ -1620,7 +1620,7 @@ dependencies = [
 
 [[package]]
 name = "flow-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "flow-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "flow-win"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "crossbeam-channel",

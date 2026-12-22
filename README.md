@@ -8,7 +8,7 @@ Since 0.2.0, Flow is a native Rust app ([flow-rs/](flow-rs/)). It looks and work
 
 ## Status
 
-Version 0.2.0, pre-release.
+Version 0.3.0, pre-release.
 
 - Windows 11 and Linux, x64 only. The Linux version is new; see [Linux](#linux) for what differs. macOS is planned after the Windows 1.0.
 - English only.
@@ -17,6 +17,8 @@ Version 0.2.0, pre-release.
 
 ## Install
 
+For Linux, see the [Linux installation instructions](#linux). On Windows, follow these steps.
+
 1. Download `Flow-Setup-<version>.exe` from the [latest release](https://github.com/AshtonLong/flow/releases/latest).
 2. Run it. If Windows SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**.
 3. Choose a folder (the default is `%LOCALAPPDATA%\Programs\Flow`) and click **Install**. No administrator rights are needed.
@@ -24,13 +26,13 @@ Version 0.2.0, pre-release.
 
 The installer contains no speech model. The default model (475 MB) downloads on first run. Updates arrive through the app from GitHub Releases.
 
-**Upgrading from 0.1.0 (Electron).** Either accept the update when the app offers it, or run the 0.2.0 installer. It replaces the Electron app in place, in the same folder and under the same Start-menu entry. Settings, API keys, history and downloaded models are kept, since they live outside the install folder.
+**Upgrading on Windows.** Accept the update when Flow offers it or run the latest installer. It replaces the previous version in place, including the 0.1.0 Electron app. Your settings, API keys, history and downloaded models stay in their existing folders.
 
 To uninstall, use **Settings > Apps > Installed apps > Flow**. Your settings and models stay in `%APPDATA%\Flow` and `%LOCALAPPDATA%\Flow`; delete those folders to remove them too.
 
 ## Linux
 
-Works on X11 and on Wayland (through XWayland for the overlay and the clipboard).
+Linux packages start with 0.3.0. Flow works on X11 and on Wayland (through XWayland for the overlay and the clipboard).
 
 1. Download `flow-<version>-linux-x86_64.tar.gz` from the [latest release](https://github.com/AshtonLong/flow/releases/latest), or [build it](#development).
 2. Unpack it and run `./install.sh`. It installs for your user only, in `~/.local/lib/flow`, and needs no root.
@@ -44,7 +46,9 @@ sudo usermod -aG input $USER                                                  # 
 sudo install -m 644 ~/.local/lib/flow/70-flow-uinput.rules /etc/udev/rules.d/ # pasting and typing
 ```
 
-The `input` group lets every program you run read the keyboard, not only Flow. Flow compares key presses with your hotkeys and discards them; it never stores or logs them, and it closes the keyboard while the screen is locked. Without the first permission hotkeys do nothing; without the second, transcripts are only copied to the clipboard.
+The `input` group lets every program you run read the keyboard. Flow compares key presses with your hotkeys and discards them without storing or logging them. Without keyboard access, hotkeys do nothing. Without access to `/dev/uinput`, Flow copies transcripts to the clipboard for manual pasting.
+
+Flow stops listening for hotkeys and cancels pending input when logind or the desktop screen saver reports a locked session. If your screen locker sends neither notification, hotkeys can still work on the lock screen. Quit Flow before locking on those systems.
 
 **Tray icon.** GNOME shows tray icons only with the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). Without it, start Flow again to open its settings.
 
