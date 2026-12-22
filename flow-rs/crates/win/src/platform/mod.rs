@@ -34,6 +34,9 @@ pub enum PlatformError {
 
 /// Everything OS-specific the dictation path needs: the focused window, simulated input, the clipboard.
 pub trait Platform: Send + Sync {
+    /// Stop querying devices and sending simulated keys during a Linux screen lock.
+    #[cfg(target_os = "linux")]
+    fn set_session_locked(&self, _locked: bool) {}
     /// False when the native layer is unavailable: paste still works, typing and profiles are disabled.
     fn available(&self) -> bool;
     /// Whether this process is elevated.

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -38,12 +39,18 @@ fn instance_path(user_data: &Path, extension: &str) -> PathBuf {
     dir.join(format!("{APP_ID}.{hash:016x}.{extension}"))
 }
 
+/// Create private directories before the logger and history database open
+/// files. Leave the permissions of existing, possibly user-supplied paths alone.
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
 /// Takes the single-instance lock for `user_data`. On failure, forwards `args`
 /// to the running instance and returns false.
 pub fn acquire_single_instance(args: &[String], user_data: &Path) -> bool {
     let socket = instance_path(user_data, "sock");
     let lock_path = instance_path(user_data, "lock");
-    let _ = lock_path.parent().map(fs::create_dir_all);
+    let _ = lock_path.parent().map(create_private_dir);
     let lock = match OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path) {
         Ok(lock) => lock,
         // Without a lock two copies could run, but refusing to start would be worse.
@@ -452,10 +459,19 @@ pub fn init_process() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use zbus::zvariant::Value;
 
     fn owned(value: Value<'_>) -> OwnedValue {
         value.try_to_owned().unwrap()
+    }
+
+    #[test]
+    fn new_history_directories_are_private() {
+        let home = tempfile::tempdir().unwrap();
+        let data = home.path().join(".config/flow");
+        create_private_dir(&data).unwrap();
+        assert_eq!(fs::metadata(&data).unwrap().permissions().mode() & 0o077, 0);
     }
 
     #[test]

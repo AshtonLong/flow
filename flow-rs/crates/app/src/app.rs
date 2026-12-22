@@ -64,9 +64,10 @@ pub struct App {
     pub session: Arc<DictationSession>,
     pub hook: Arc<InputHook>,
     pub hook_started: AtomicBool,
-    /// The lock screen, or another user's session, is on screen.
+    /// Cancelled while locked. Each unlock starts a new session so a pending
+    /// paste from before the lock cannot resume afterwards.
     #[cfg(target_os = "linux")]
-    pub locked: AtomicBool,
+    input_session: Arc<Mutex<CancellationToken>>,
     pub platform: Arc<dyn Platform>,
     pub inserter: Arc<Inserter>,
     /// Owned here: in test mode the session gets the fake microphone instead.
@@ -196,16 +197,25 @@ impl App {
     /// Linux one would hear the password being typed, and hotkeys would paste into it.
     #[cfg(target_os = "linux")]
     fn listen_while_unlocked(&self, locked: bool) {
-        self.locked.store(locked, Ordering::SeqCst);
+        let mut session = self.input_session.lock();
         if locked {
+            session.cancel();
+            self.platform.set_session_locked(true);
             self.hook.stop();
-        } else if self.hook_started.load(Ordering::SeqCst) && !crate::test_mode::enabled() && !self.hook.start() {
-            log::error!(target: "input", "the input hook did not come back after the lock screen");
+        } else {
+            *session = CancellationToken::new();
+            self.platform.set_session_locked(false);
+            if self.hook_started.load(Ordering::SeqCst) && !crate::test_mode::enabled() && !self.hook.start() {
+                log::error!(target: "input", "the input hook did not come back after the lock screen");
+            }
         }
     }
 
     async fn dispatch(self: Arc<Self>, msg: AppMsg) {
         match msg {
+            // The hook can have queued more events while it was stopping.
+            #[cfg(target_os = "linux")]
+            AppMsg::Hotkey(_) if self.input_session.lock().is_cancelled() => {}
             AppMsg::Hotkey(event) => self.session.handle_hotkey(event),
             AppMsg::Capture(event) => match event {
                 CaptureEvent::Started => self.session.on_capture_started(),
@@ -306,6 +316,11 @@ impl SessionOverlay for OverlayAdapter {
 pub fn run(args: Vec<String>) -> i32 {
     system::init_process();
     let paths = Paths::resolve();
+    #[cfg(target_os = "linux")]
+    if let Err(err) = system::create_private_dir(&paths.user_data) {
+        eprintln!("Flow: cannot create {}: {err}", paths.user_data.display());
+        return 1;
+    }
     if !system::acquire_single_instance(&args, &paths.user_data) {
         return 0;
     }
@@ -368,13 +383,19 @@ pub fn run(args: Vec<String>) -> i32 {
         });
     }
     // Tests drive the session directly: the real keyboard is left alone.
-    let hook_started = if test_mode { true } else { app.hook.start() };
-    app.hook_started.store(hook_started, Ordering::SeqCst);
-    // Started while the screen was locked: the event came before there was a hook to stop.
-    #[cfg(target_os = "linux")]
-    if app.locked.load(Ordering::SeqCst) {
-        app.hook.stop();
-    }
+    let hook_started = {
+        // Serialize startup with lock notifications. If already locked, defer
+        // opening the devices until the first unlock.
+        #[cfg(target_os = "linux")]
+        let session = app.input_session.lock();
+        #[cfg(target_os = "linux")]
+        let defer = session.is_cancelled();
+        #[cfg(windows)]
+        let defer = false;
+        let started = test_mode || defer || app.hook.start();
+        app.hook_started.store(started, Ordering::SeqCst);
+        started
+    };
     if !hook_started {
         log::error!(target: "input", "the global input hook failed to start; hotkeys are unavailable");
         // On Linux this is a permission the user can grant, so show how.
@@ -551,6 +572,8 @@ async fn build(
         )
     };
     let inserter = Arc::new(Inserter::new(platform.clone(), flow_win::system_clipboard()));
+    #[cfg(target_os = "linux")]
+    let input_session = Arc::new(Mutex::new(CancellationToken::new()));
 
     let router = {
         let secrets = secrets.clone();
@@ -588,8 +611,14 @@ async fn build(
         };
         let insert = {
             let inserter = inserter.clone();
+            #[cfg(target_os = "linux")]
+            let input_session = input_session.clone();
             Arc::new(move |text: String, request: InsertRequest| -> BoxFuture<InsertResult> {
                 let inserter = inserter.clone();
+                #[cfg(target_os = "linux")]
+                let cancel = Some(input_session.lock().clone());
+                #[cfg(windows)]
+                let cancel = None;
                 Box::pin(async move {
                     if crate::test_mode::enabled() {
                         crate::test_mode::inserted(&text, request.target.as_ref().map(|t| t.process_name.as_str()));
@@ -602,7 +631,7 @@ async fn build(
                         paste_shortcut: request.paste_shortcut,
                         restore_clipboard: request.restore_clipboard,
                         target: request.target,
-                        cancel: None,
+                        cancel,
                     };
                     // Insertion can wait seconds for modifiers to be released: keep it off the runtime.
                     tokio::task::spawn_blocking(move || inserter.insert(&text, &options))
@@ -708,7 +737,7 @@ async fn build(
         hook: hook.clone(),
         hook_started: AtomicBool::new(false),
         #[cfg(target_os = "linux")]
-        locked: AtomicBool::new(false),
+        input_session,
         platform,
         inserter,
         capture,

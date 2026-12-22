@@ -53,13 +53,24 @@ fn cancelled(cancel: Option<&CancellationToken>) -> bool {
 /// Every keyboard and mouse that can be read, kept open between queries.
 #[derive(Default)]
 struct KeyStates {
+    locked: bool,
     /// `None` for a device of no interest, so that it is not opened again.
     devices: Vec<(Node, Option<RawDevice>)>,
 }
 
 impl KeyStates {
+    fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+        if locked {
+            self.devices.clear();
+        }
+    }
+
     /// Picks up devices that came and went. Nodes that cannot be opened are tried again each time.
     fn refresh(&mut self) {
+        if self.locked {
+            return;
+        }
         let nodes = event_nodes();
         self.devices.retain(|(node, _)| nodes.contains(node));
         for node in nodes {
@@ -129,11 +140,23 @@ impl LinuxPlatform {
     }
 
     fn send(&self, strokes: &[Stroke]) -> io::Result<()> {
-        self.keyboard.lock().send(strokes)
+        let mut keyboard = self.keyboard.lock();
+        keyboard.wait_until_ready();
+        // A lock can arrive while looking up the layout or waiting to send.
+        // Serialize each burst with the lock notification, including Super masking.
+        let keys = self.keys.lock();
+        if keys.locked {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        keyboard.send(strokes)
     }
 }
 
 impl Platform for LinuxPlatform {
+    fn set_session_locked(&self, locked: bool) {
+        self.keys.lock().set_locked(locked);
+    }
+
     fn available(&self) -> bool {
         true
     }
@@ -254,6 +277,18 @@ mod tests {
     //! Nothing here creates a virtual keyboard, sends input or reads the real keyboard.
 
     use super::*;
+
+    #[test]
+    fn locking_drops_cached_devices_and_stops_key_queries() {
+        let mut keys = KeyStates::default();
+        keys.devices.push((Node { path: "/dev/input/event0".into(), inode: 1 }, None));
+        keys.set_locked(true);
+        assert!(keys.devices.is_empty());
+        assert!(keys.down().is_none());
+        assert!(!keys.caps_lock());
+        keys.set_locked(false);
+        assert!(!keys.locked);
+    }
 
     #[test]
     fn the_mask_key_is_not_one_the_user_can_bind() {

@@ -56,10 +56,14 @@ impl VirtualKeyboard {
         Ok(Self { device, ready_at: Instant::now() + DEVICE_SETTLE })
     }
 
+    /// Wait before checking the session lock, so a lock during startup wins.
+    pub fn wait_until_ready(&self) {
+        thread::sleep(self.ready_at.saturating_duration_since(Instant::now()));
+    }
+
     /// Sends key events, each as a report of its own: a press and a release in
     /// one report would be simultaneous.
     pub fn send(&mut self, strokes: &[Stroke]) -> io::Result<()> {
-        thread::sleep(self.ready_at.saturating_duration_since(Instant::now()));
         let mut result = Ok(());
         let mut held: Vec<KeyCode> = Vec::new();
         for stroke in strokes {
