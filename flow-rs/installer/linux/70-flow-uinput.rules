@@ -1,0 +1,4 @@
+# Lets the logged-in user create virtual input devices, which Flow needs to
+# press Ctrl+V (or type) for you. Installed as /etc/udev/rules.d/70-flow-uinput.rules;
+# the number must stay below 73, where systemd applies the "uaccess" tag.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

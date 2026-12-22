@@ -400,6 +400,14 @@ fn network_code(error: &reqwest::Error) -> Option<String> {
 }
 
 fn io_code(error: &io::Error) -> Option<&'static str> {
+    // Off Windows a failed DNS lookup has neither an OS code nor a kind, only std's wording.
+    #[cfg(not(windows))]
+    if error.raw_os_error().is_none() {
+        let text = error.to_string();
+        if text.starts_with("failed to lookup address information") {
+            return Some(if text.contains("Temporary failure") { "EAI_AGAIN" } else { "ENOTFOUND" });
+        }
+    }
     // Winsock codes first: DNS failures carry no useful `ErrorKind`.
     let code = match error.raw_os_error() {
         Some(11001 | 11004) => "ENOTFOUND",

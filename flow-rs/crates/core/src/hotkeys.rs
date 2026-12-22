@@ -254,6 +254,10 @@ fn display_name(token: &str) -> Option<&'static str> {
         "RAlt" => "Right Alt",
         "LShift" => "Left Shift",
         "RShift" => "Right Shift",
+        // Bindings are stored as "Win" everywhere, so a config file works on both systems.
+        "Win" if cfg!(target_os = "linux") => "Super",
+        "LWin" if cfg!(target_os = "linux") => "Left Super",
+        "RWin" if cfg!(target_os = "linux") => "Right Super",
         "LWin" => "Left Win",
         "RWin" => "Right Win",
         "Mouse3" => "Middle click",
@@ -269,7 +273,7 @@ fn display_name(token: &str) -> Option<&'static str> {
     })
 }
 
-/// Human-readable key caps for a binding string, e.g. `["Ctrl", "Win"]`.
+/// Human-readable key caps for a binding string, e.g. `["Ctrl", "Win"]` (`["Ctrl", "Super"]` on Linux).
 pub fn display_tokens(text: &str) -> Vec<String> {
     match parse_binding(text) {
         Some(b) => b.tokens.iter().map(|t| display_name(t).map(str::to_string).unwrap_or_else(|| t.clone())).collect(),
@@ -416,7 +420,9 @@ mod tests {
         #[test]
         fn spells_out_sided_modifiers_and_mouse_buttons() {
             assert_eq!(display_tokens("RCtrl"), vec!["Right Ctrl"]);
-            assert_eq!(display_tokens("Ctrl+Win"), vec!["Ctrl", "Win"]);
+            let win = if cfg!(target_os = "linux") { "Super" } else { "Win" };
+            assert_eq!(display_tokens("Ctrl+Win"), vec!["Ctrl", win]);
+            assert_eq!(display_tokens("RWin"), vec![format!("Right {win}")]);
             assert_eq!(display_tokens("Mouse4"), vec!["Mouse back"]);
         }
     }

@@ -64,6 +64,10 @@ pub struct App {
     pub session: Arc<DictationSession>,
     pub hook: Arc<InputHook>,
     pub hook_started: AtomicBool,
+    /// Cancelled while locked. Each unlock starts a new session so a pending
+    /// paste from before the lock cannot resume afterwards.
+    #[cfg(target_os = "linux")]
+    input_session: Arc<Mutex<CancellationToken>>,
     pub platform: Arc<dyn Platform>,
     pub inserter: Arc<Inserter>,
     /// Owned here: in test mode the session gets the fake microphone instead.
@@ -189,8 +193,29 @@ impl App {
         system::quit();
     }
 
+    /// Closes the keyboard while the session is locked. Unlike a Windows hook, the
+    /// Linux one would hear the password being typed, and hotkeys would paste into it.
+    #[cfg(target_os = "linux")]
+    fn listen_while_unlocked(&self, locked: bool) {
+        let mut session = self.input_session.lock();
+        if locked {
+            session.cancel();
+            self.platform.set_session_locked(true);
+            self.hook.stop();
+        } else {
+            *session = CancellationToken::new();
+            self.platform.set_session_locked(false);
+            if self.hook_started.load(Ordering::SeqCst) && !crate::test_mode::enabled() && !self.hook.start() {
+                log::error!(target: "input", "the input hook did not come back after the lock screen");
+            }
+        }
+    }
+
     async fn dispatch(self: Arc<Self>, msg: AppMsg) {
         match msg {
+            // The hook can have queued more events while it was stopping.
+            #[cfg(target_os = "linux")]
+            AppMsg::Hotkey(_) if self.input_session.lock().is_cancelled() => {}
             AppMsg::Hotkey(event) => self.session.handle_hotkey(event),
             AppMsg::Capture(event) => match event {
                 CaptureEvent::Started => self.session.on_capture_started(),
@@ -247,7 +272,13 @@ impl App {
                     self.hook.reset();
                     self.session.cancel();
                 }
-                SystemEvent::Locked => self.session.cancel(),
+                SystemEvent::Locked => {
+                    #[cfg(target_os = "linux")]
+                    self.listen_while_unlocked(true);
+                    self.session.cancel();
+                }
+                #[cfg(target_os = "linux")]
+                SystemEvent::Unlocked => self.listen_while_unlocked(false),
                 SystemEvent::SettingsChanged => self.on_theme_changed(),
             },
         }
@@ -285,6 +316,11 @@ impl SessionOverlay for OverlayAdapter {
 pub fn run(args: Vec<String>) -> i32 {
     system::init_process();
     let paths = Paths::resolve();
+    #[cfg(target_os = "linux")]
+    if let Err(err) = system::create_private_dir(&paths.user_data) {
+        eprintln!("Flow: cannot create {}: {err}", paths.user_data.display());
+        return 1;
+    }
     if !system::acquire_single_instance(&args, &paths.user_data) {
         return 0;
     }
@@ -347,13 +383,27 @@ pub fn run(args: Vec<String>) -> i32 {
         });
     }
     // Tests drive the session directly: the real keyboard is left alone.
-    let hook_started = if test_mode { true } else { app.hook.start() };
-    app.hook_started.store(hook_started, Ordering::Relaxed);
+    let hook_started = {
+        // Serialize startup with lock notifications. If already locked, defer
+        // opening the devices until the first unlock.
+        #[cfg(target_os = "linux")]
+        let session = app.input_session.lock();
+        #[cfg(target_os = "linux")]
+        let defer = session.is_cancelled();
+        #[cfg(windows)]
+        let defer = false;
+        let started = test_mode || defer || app.hook.start();
+        app.hook_started.store(started, Ordering::SeqCst);
+        started
+    };
     if !hook_started {
         log::error!(target: "input", "the global input hook failed to start; hotkeys are unavailable");
-        app.degraded
-            .lock()
-            .push(DegradedModule { module: "input hook".into(), effect: "Hotkeys are unavailable".into() });
+        // On Linux this is a permission the user can grant, so show how.
+        let effect = match app.hook.load_error() {
+            Some(reason) if cfg!(target_os = "linux") => format!("Hotkeys are unavailable. {reason}"),
+            _ => "Hotkeys are unavailable".into(),
+        };
+        app.degraded.lock().push(DegradedModule { module: "input hook".into(), effect });
     }
     app.update_tray();
 
@@ -440,7 +490,7 @@ async fn build(
 
     // Optional GPU pack: a CUDA build of the speech library plus the CUDA runtime,
     // dropped into this folder. Without it, GPUs are used through Vulkan.
-    let gpu_library = paths.gpu_pack.join("transcribe.dll");
+    let gpu_library = paths.gpu_pack.join(crate::paths::ENGINE_LIBRARY);
     let has_gpu_pack = gpu_library.is_file();
     if has_gpu_pack {
         log::info!(target: "engine", "using the GPU pack at {}", paths.gpu_pack.display());
@@ -495,9 +545,14 @@ async fn build(
 
     let platform = flow_win::create_platform();
     if !platform.available() {
-        degraded.push(DegradedModule {
-            module: "Win32".into(),
-            effect: "Typing method and per-app profiles are disabled".into(),
+        degraded.push(if cfg!(target_os = "linux") {
+            DegradedModule {
+                module: "uinput".into(),
+                effect: "Transcripts are only copied to the clipboard. Flow needs access to /dev/uinput to paste them."
+                    .into(),
+            }
+        } else {
+            DegradedModule { module: "Win32".into(), effect: "Typing method and per-app profiles are disabled".into() }
         });
     }
 
@@ -517,6 +572,8 @@ async fn build(
         )
     };
     let inserter = Arc::new(Inserter::new(platform.clone(), flow_win::system_clipboard()));
+    #[cfg(target_os = "linux")]
+    let input_session = Arc::new(Mutex::new(CancellationToken::new()));
 
     let router = {
         let secrets = secrets.clone();
@@ -554,8 +611,14 @@ async fn build(
         };
         let insert = {
             let inserter = inserter.clone();
+            #[cfg(target_os = "linux")]
+            let input_session = input_session.clone();
             Arc::new(move |text: String, request: InsertRequest| -> BoxFuture<InsertResult> {
                 let inserter = inserter.clone();
+                #[cfg(target_os = "linux")]
+                let cancel = Some(input_session.lock().clone());
+                #[cfg(windows)]
+                let cancel = None;
                 Box::pin(async move {
                     if crate::test_mode::enabled() {
                         crate::test_mode::inserted(&text, request.target.as_ref().map(|t| t.process_name.as_str()));
@@ -568,7 +631,7 @@ async fn build(
                         paste_shortcut: request.paste_shortcut,
                         restore_clipboard: request.restore_clipboard,
                         target: request.target,
-                        cancel: None,
+                        cancel,
                     };
                     // Insertion can wait seconds for modifiers to be released: keep it off the runtime.
                     tokio::task::spawn_blocking(move || inserter.insert(&text, &options))
@@ -673,6 +736,8 @@ async fn build(
         session,
         hook: hook.clone(),
         hook_started: AtomicBool::new(false),
+        #[cfg(target_os = "linux")]
+        input_session,
         platform,
         inserter,
         capture,

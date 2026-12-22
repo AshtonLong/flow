@@ -1,6 +1,6 @@
 # Flow
 
-Push-to-talk dictation for Windows. Hold a key, speak, release, and the text is typed at the cursor in whatever app has focus.
+Push-to-talk dictation for Windows and Linux. Hold a key, speak, release, and the text is typed at the cursor in whatever app has focus.
 
 Flow is free and open source (MIT). Speech recognition runs on your own machine by default, and you can switch to a cloud model with your own API key. There is no account, no telemetry and no Flow server.
 
@@ -8,14 +8,16 @@ Since 0.2.0, Flow is a native Rust app ([flow-rs/](flow-rs/)). It looks and work
 
 ## Status
 
-Version 0.2.0, pre-release.
+Version 0.3.0, pre-release.
 
-- Windows 11, x64 only. macOS is planned after the Windows 1.0.
+- Windows 11 and Linux, x64 only. The Linux version is new; see [Linux](#linux) for what differs. macOS is planned after the Windows 1.0.
 - English only.
 - The installer is not code-signed yet, so Windows SmartScreen warns before running it (see [Install](#install)).
 - Performance targets in [SPEC.md](SPEC.md) are design goals. The few figures measured so far are under [Models](#models).
 
 ## Install
+
+For Linux, see the [Linux installation instructions](#linux). On Windows, follow these steps.
 
 1. Download `Flow-Setup-<version>.exe` from the [latest release](https://github.com/AshtonLong/flow/releases/latest).
 2. Run it. If Windows SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**.
@@ -24,9 +26,47 @@ Version 0.2.0, pre-release.
 
 The installer contains no speech model. The default model (475 MB) downloads on first run. Updates arrive through the app from GitHub Releases.
 
-**Upgrading from 0.1.0 (Electron).** Either accept the update when the app offers it, or run the 0.2.0 installer. It replaces the Electron app in place, in the same folder and under the same Start-menu entry. Settings, API keys, history and downloaded models are kept, since they live outside the install folder.
+**Upgrading on Windows.** Accept the update when Flow offers it or run the latest installer. It replaces the previous version in place, including the 0.1.0 Electron app. Your settings, API keys, history and downloaded models stay in their existing folders.
 
 To uninstall, use **Settings > Apps > Installed apps > Flow**. Your settings and models stay in `%APPDATA%\Flow` and `%LOCALAPPDATA%\Flow`; delete those folders to remove them too.
+
+## Linux
+
+Linux packages start with 0.3.0. Flow works on X11 and on Wayland (through XWayland for the overlay and the clipboard).
+
+1. Download `flow-<version>-linux-x86_64.tar.gz` from the [latest release](https://github.com/AshtonLong/flow/releases/latest), or [build it](#development).
+2. Unpack it and run `./install.sh`. It installs for your user only, in `~/.local/lib/flow`, and needs no root.
+3. Grant the two permissions below, then restart the computer.
+4. Start **Flow** from the applications menu.
+
+**Permissions.** Linux has no common way for an app to see a held key or press Ctrl+V in another window, so Flow reads the keyboard from `/dev/input` and types through `/dev/uinput`. Both are closed by default; `install.sh` prints the commands for what is missing:
+
+```sh
+sudo usermod -aG input $USER                                                  # hotkeys
+sudo install -m 644 ~/.local/lib/flow/70-flow-uinput.rules /etc/udev/rules.d/ # pasting and typing
+```
+
+The `input` group lets every program you run read the keyboard. Flow compares key presses with your hotkeys and discards them without storing or logging them. Without keyboard access, hotkeys do nothing. Without access to `/dev/uinput`, Flow copies transcripts to the clipboard for manual pasting.
+
+Flow stops listening for hotkeys and cancels pending input when logind or the desktop screen saver reports a locked session. If your screen locker sends neither notification, hotkeys can still work on the lock screen. Quit Flow before locking on those systems.
+
+**Tray icon.** GNOME shows tray icons only with the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). Without it, start Flow again to open its settings.
+
+**What differs from Windows**
+
+- The Windows key is shown as `Super`. `config.toml` still says `Win`, so the same file works on both; `Super` is accepted too.
+- On Wayland, apps cannot see which window has focus, so per-app profiles do not apply. On X11 they do.
+- Pasting restores text and HTML to the clipboard afterwards. An image or files you had copied are replaced by the transcript.
+- `Ctrl+V` does not paste in most terminals. Set `insert.paste_shortcut = "Ctrl+Shift+V"` or `insert.method = "type"` if you dictate into one.
+- API keys are encrypted with a key kept in the desktop keyring (GNOME Keyring, KWallet), so one must be running to save them.
+- Flow says when an update is out but does not install it. Download the new version and run its `install.sh`.
+
+`~/.local/lib/flow/install.sh --uninstall` removes Flow and keeps your settings and models.
+
+| Data                                     | Location                      |
+| ---------------------------------------- | ----------------------------- |
+| Settings, API keys, history, logs        | `~/.config/flow`              |
+| Models, optional GPU pack (`gpu-pack`)   | `~/.local/share/flow`         |
 
 ## Hotkeys
 
@@ -101,13 +141,13 @@ Local rules (dictionary, snippets, spoken formatting, filler removal) always run
 - No account, no telemetry, no analytics.
 - Audio is held in memory and never written to disk. With a local model it never leaves the machine.
 - With a cloud model, audio goes directly to the provider you chose. The overlay shows a cloud icon whenever that happens.
-- API keys are encrypted with Windows DPAPI and never written to the config file or logs.
+- API keys are encrypted (with Windows DPAPI, or a key in the desktop keyring on Linux) and never written to the config file or logs.
 - Transcript history is off by default and stored locally when on.
 - The only outbound traffic is model downloads, the catalog refresh, update checks and calls to providers you have configured.
 
 ## Configuration
 
-Every setting lives in one file, `%APPDATA%\Flow\config.toml`. The settings window reads and writes that same file, and edits made in a text editor apply within a second. Every option has a default, so an empty file is valid.
+Every setting lives in one file, `%APPDATA%\Flow\config.toml` (`~/.config/flow/config.toml` on Linux). The settings window reads and writes that same file, and edits made in a text editor apply within a second. Every option has a default, so an empty file is valid.
 
 ```toml
 version = 1
@@ -148,7 +188,7 @@ The full reference is in [docs/configuration.md](docs/configuration.md).
 
 ## Development
 
-The app is in [flow-rs/](flow-rs/), a Rust workspace. It needs Windows 11 x64 and stable Rust. NSIS 3 is needed only to build the installer.
+The app is in [flow-rs/](flow-rs/), a Rust workspace. It needs Windows 11 or Linux, x64, and stable Rust. NSIS 3 is needed only to build the Windows installer.
 
 ```sh
 cd flow-rs
@@ -156,6 +196,15 @@ cargo run -p flow --bin Flow                        # run the app
 cargo test --workspace                              # unit tests
 cargo clippy --workspace --all-targets -- -D warnings
 pwsh scripts/package.ps1                            # build the installer into dist/ (does not publish)
+```
+
+On Linux, install the ALSA and OpenSSL headers first, and use the shell scripts:
+
+```sh
+sudo apt install build-essential pkg-config libasound2-dev libssl-dev   # Debian, Ubuntu
+sudo dnf install gcc pkgconf alsa-lib-devel openssl-devel               # Fedora
+scripts/stage-engine.sh target/debug                # once: the prebuilt speech engine
+scripts/package.sh                                  # dist/flow-<version>-linux-x86_64.tar.gz
 ```
 
 [flow-rs/README.md](flow-rs/README.md) covers the crate layout, the end-to-end tests and the installer test. Product behaviour is specified in [SPEC.md](SPEC.md).
@@ -176,7 +225,7 @@ Its process model and IPC are described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Releasing
 
-Bump `version` in `flow-rs/Cargo.toml`, then push a matching tag. Pushing a tag `vX.Y.Z` that matches the version in `flow-rs/Cargo.toml` runs [.github/workflows/release.yml](.github/workflows/release.yml). It tests the app, builds the installer and `latest.yml`, installs and uninstalls a test copy, and then publishes the GitHub Release. Installed copies, Electron or Rust, update from the latest release. The installer is unsigned.
+Bump `version` in `flow-rs/Cargo.toml`, then push a matching tag. Pushing a tag `vX.Y.Z` that matches the version in `flow-rs/Cargo.toml` runs [.github/workflows/release.yml](.github/workflows/release.yml). It tests the app, builds the installer and `latest.yml`, installs and uninstalls a test copy, and then publishes the GitHub Release. Installed copies, Electron or Rust, update from the latest release. The installer is unsigned. A second job then builds the Linux package and adds it to the same release; if it fails, the Windows release is unaffected.
 
 ### Signing the catalog
 
@@ -206,6 +255,9 @@ Flow is MIT-licensed; see [LICENSE](LICENSE). It builds on:
 | [tiny-skia](https://github.com/linebender/tiny-skia)               | BSD-3-Clause      | Draws the recording overlay                                        |
 | [winit](https://github.com/rust-windowing/winit)                   | Apache-2.0        | Settings window                                                    |
 | [windows-rs](https://github.com/microsoft/windows-rs)              | MIT or Apache-2.0 | Win32 calls, key and mouse hook                                    |
+| [evdev](https://github.com/emberian/evdev)                         | MIT or Apache-2.0 | Linux: hotkeys and simulated keys                                  |
+| [x11rb](https://github.com/psychon/x11rb)                          | MIT or Apache-2.0 | Linux: the overlay window                                          |
+| [ksni](https://github.com/iovxw/ksni)                              | Unlicense         | Linux: tray icon                                                   |
 | [cpal](https://github.com/RustAudio/cpal)                          | Apache-2.0        | Microphone capture                                                 |
 | [nnnoiseless](https://github.com/jneem/nnnoiseless)                | BSD-3-Clause      | Noise suppression                                                  |
 | [rusqlite](https://github.com/rusqlite/rusqlite)                   | MIT               | History store (bundles SQLite, public domain)                      |

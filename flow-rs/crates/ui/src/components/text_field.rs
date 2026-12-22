@@ -77,12 +77,27 @@ pub fn paint_input_frame(painter: &Painter, rect: Rect, look: InputLook) {
     }
 }
 
-fn layouter(style: TextStyle, color: Color32) -> impl FnMut(&Ui, &dyn TextBuffer, f32) -> Arc<Galley> {
+/// Lays the text out: on one row unless `multiline` (a long value scrolls
+/// sideways), and as dots for a `password`, which egui leaves to the layouter.
+fn layouter(
+    style: TextStyle,
+    color: Color32,
+    multiline: bool,
+    password: bool,
+) -> impl FnMut(&Ui, &dyn TextBuffer, f32) -> Arc<Galley> {
     move |ui: &Ui, buffer: &dyn TextBuffer, wrap: f32| {
-        let mut job = LayoutJob::single_section(buffer.as_str().to_owned(), style.format(color));
-        job.wrap = TextWrapping { max_width: wrap, ..TextWrapping::default() };
+        let text = buffer.as_str();
+        let text = if password { mask(text) } else { text.to_owned() };
+        let mut job = LayoutJob::single_section(text, style.format(color));
+        let max_width = if multiline { wrap } else { f32::INFINITY };
+        job.wrap = TextWrapping { max_width, ..TextWrapping::default() };
         crate::design::text::snap_baselines(ui.painter().layout_job(job), style)
     }
+}
+
+/// One dot per character, so the caret and the selection still line up.
+fn mask(text: &str) -> String {
+    text.chars().map(|_| egui::epaint::text::PASSWORD_REPLACEMENT_CHAR).collect()
 }
 
 struct EditOutput {
@@ -145,7 +160,7 @@ fn edit_padded(ui: &mut Ui, spec: &EditSpec<'_>, text: &mut String, left: f32, r
     }
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
     child.set_clip_rect(inner.intersect(ui.clip_rect()));
-    let mut layout = layouter(spec.style, color);
+    let mut layout = layouter(spec.style, color, spec.multiline, spec.password);
     let editor = if spec.multiline { TextEdit::multiline(text) } else { TextEdit::singleline(text) };
     let output = editor
         .id(spec.id)

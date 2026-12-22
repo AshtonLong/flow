@@ -160,6 +160,20 @@ fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
 
+/// The programs each starter matches, by the names they have on this OS.
+#[cfg(not(target_os = "linux"))]
+mod apps {
+    pub const TERMINALS: &[&str] = &["WindowsTerminal.exe", "wezterm-gui.exe", "alacritty.exe"];
+    pub const EDITORS: &[&str] = &["Code.exe", "Cursor.exe", "devenv.exe", "idea64.exe"];
+    pub const PASSWORDS: &[&str] = &["1Password.exe", "Bitwarden.exe", "KeePassXC.exe"];
+}
+#[cfg(target_os = "linux")]
+mod apps {
+    pub const TERMINALS: &[&str] = &["gnome-terminal*", "konsole", "wezterm-gui", "alacritty", "kitty"];
+    pub const EDITORS: &[&str] = &["code", "cursor", "idea*"];
+    pub const PASSWORDS: &[&str] = &["1password", "bitwarden*", "keepassxc"];
+}
+
 /// The three one-click starters from the spec.
 pub fn starters() -> Vec<Starter> {
     let blank = |name: &str, processes: &[&str], enabled: bool| Profile {
@@ -181,7 +195,7 @@ pub fn starters() -> Vec<Starter> {
             profile: Profile {
                 insert: table(json!({ "paste_shortcut": "Ctrl+Shift+V" })),
                 cleanup: table(json!({ "llm_enabled": false })),
-                ..blank("Terminals", &["WindowsTerminal.exe", "wezterm-gui.exe", "alacritty.exe"], true)
+                ..blank("Terminals", apps::TERMINALS, true)
             },
         },
         Starter {
@@ -189,13 +203,13 @@ pub fn starters() -> Vec<Starter> {
             description: "Code comment prompt, keeps filler words",
             profile: Profile {
                 cleanup: table(json!({ "llm_prompt": "code_comment", "filler_removal": false })),
-                ..blank("Code editors", &["Code.exe", "Cursor.exe", "devenv.exe", "idea64.exe"], true)
+                ..blank("Code editors", apps::EDITORS, true)
             },
         },
         Starter {
             id: "passwords",
             description: "Turns dictation off",
-            profile: blank("Password managers", &["1Password.exe", "Bitwarden.exe", "KeePassXC.exe"], false),
+            profile: blank("Password managers", apps::PASSWORDS, false),
         },
     ]
 }

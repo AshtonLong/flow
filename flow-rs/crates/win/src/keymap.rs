@@ -1,4 +1,5 @@
-//! Low-level hook events → `KeyId`. Produces the same ids `src/main/input/keymap.ts`
+//! Low-level input events → `KeyId`: `WH_KEYBOARD_LL`/`WH_MOUSE_LL` on Windows,
+//! evdev key codes on Linux (see `keymap/linux.rs`). Produces the same ids `src/main/input/keymap.ts`
 //! derived from uiohook's keycodes: sided modifiers, the numpad reported the
 //! same with NumLock on or off, numpad Enter as `Enter`, middle/back/forward
 //! mouse buttons as `Mouse3/4/5`. Left and right click, keys Flow has no id
@@ -8,12 +9,19 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     LLKHF_EXTENDED, WM_KEYDOWN, WM_KEYUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
     WM_XBUTTONUP,
 };
 
+#[cfg(windows)]
 use crate::injected::is_own_injection;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{evdev_codes, key_id_from_evdev, mapped_evdev_codes};
 
 /// A key or mouse button going down or up, as the hook reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,11 +32,13 @@ pub struct InputEvent {
 
 /// The right Shift's scan code. Shift has no extended flag, so a generic
 /// `VK_SHIFT` (sent by some software) can only be told apart by scan code.
+#[cfg(windows)]
 const SCAN_RSHIFT: u32 = 0x36;
 
 /// The key for a virtual-key code from a `WH_KEYBOARD_LL` event. `extended` is
 /// `LLKHF_EXTENDED`. With NumLock off the numpad reports navigation keys without
 /// the extended flag (and the 5 key reports `VK_CLEAR`); those stay numpad keys.
+#[cfg(windows)]
 pub fn key_id_from_vk(vk: u32, extended: bool, scan: u32) -> Option<&'static str> {
     let nav = |named: &'static str, numpad: &'static str| Some(if extended { named } else { numpad });
     match vk {
@@ -86,16 +96,20 @@ pub fn key_id_from_vk(vk: u32, extended: bool, scan: u32) -> Option<&'static str
     }
 }
 
+#[cfg(windows)]
 const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
+#[cfg(windows)]
 const LETTERS: [&str; 26] = [
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W",
     "X", "Y", "Z",
 ];
 
+#[cfg(windows)]
 const NUMPAD: [&str; 10] =
     ["Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4", "Numpad5", "Numpad6", "Numpad7", "Numpad8", "Numpad9"];
 
+#[cfg(windows)]
 const FUNCTION: [&str; 24] = [
     "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15", "F16", "F17",
     "F18", "F19", "F20", "F21", "F22", "F23", "F24",
@@ -114,6 +128,7 @@ pub fn key_id_from_mouse_button(button: u32) -> Option<&'static str> {
 /// `KEY_IDS` entries the hook can never report. Every other id must be reachable above.
 pub const UNSUPPORTED_KEY_IDS: [&str; 0] = [];
 
+#[cfg(windows)]
 static MAPPED: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     let mut ids = HashSet::new();
     for vk in 0..=0xff {
@@ -126,6 +141,10 @@ static MAPPED: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     ids
 });
 
+#[cfg(target_os = "linux")]
+static MAPPED: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| mapped_evdev_codes().filter_map(key_id_from_evdev).collect());
+
 /// Whether the hook can report this key id at all.
 pub fn is_mapped_key_id(key: &str) -> bool {
     MAPPED.contains(key)
@@ -133,6 +152,7 @@ pub fn is_mapped_key_id(key: &str) -> bool {
 
 /// Maps a `WH_KEYBOARD_LL` event (`wParam`, then the `KBDLLHOOKSTRUCT` fields).
 /// `None` for our own injected input, other messages and keys without an id.
+#[cfg(windows)]
 pub fn map_keyboard_event(message: u32, vk: u32, scan: u32, flags: u32, extra_info: usize) -> Option<InputEvent> {
     if is_own_injection(extra_info) {
         return None;
@@ -148,6 +168,7 @@ pub fn map_keyboard_event(message: u32, vk: u32, scan: u32, flags: u32, extra_in
 
 /// Maps a `WH_MOUSE_LL` event (`wParam`, then the `MSLLHOOKSTRUCT` fields).
 /// Only the middle and X buttons have ids; moves, wheels and left/right clicks are `None`.
+#[cfg(windows)]
 pub fn map_mouse_event(message: u32, mouse_data: u32, extra_info: usize) -> Option<InputEvent> {
     if is_own_injection(extra_info) {
         return None;
@@ -168,14 +189,9 @@ pub fn map_mouse_event(message: u32, mouse_data: u32, extra_info: usize) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use flow_core::hotkeys::{KEY_IDS, MOUSE_BUTTONS, SIDED_MODIFIERS, parse_binding};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        LLKHF_INJECTED, LLKHF_UP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
-    };
+    use flow_core::hotkeys::KEY_IDS;
 
     use super::*;
-    use crate::injected::INJECT_TAG;
-    use crate::vk::{is_extended_key, vk_from_key_id};
 
     #[test]
     fn maps_every_key_ids_entry_or_lists_it_as_unsupported() {
@@ -191,6 +207,18 @@ mod tests {
             assert!(!is_mapped_key_id(key));
         }
     }
+}
+
+#[cfg(all(test, windows))]
+mod win32_tests {
+    use flow_core::hotkeys::{KEY_IDS, MOUSE_BUTTONS, SIDED_MODIFIERS, parse_binding};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        LLKHF_INJECTED, LLKHF_UP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
+    };
+
+    use super::*;
+    use crate::injected::INJECT_TAG;
+    use crate::vk::{is_extended_key, vk_from_key_id};
 
     #[test]
     fn round_trips_every_keyboard_key_through_its_virtual_key() {

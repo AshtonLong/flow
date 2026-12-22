@@ -19,11 +19,16 @@ png = { workspace = true }
 # workspace through egui, so it adds no new package.
 harfrust = "0.12"
 
-[dev-dependencies.windows]
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { workspace = true }
+ksni = { workspace = true, features = ["blocking"] }
+x11rb = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies.windows]
 workspace = true
 features = ["Win32_System_ProcessStatus", "Win32_System_WindowsProgramming"]
 
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 workspace = true
 features = [
   "Win32_Foundation",

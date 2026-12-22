@@ -34,6 +34,7 @@ pub struct SettingsHost {
     on_closed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 impl SettingsHost {
@@ -63,6 +64,7 @@ impl SettingsHost {
             command.arg("--page").arg(page);
         }
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         let spawned = {
             let _guard = self.rt.enter();

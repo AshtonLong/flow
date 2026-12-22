@@ -1,4 +1,4 @@
-//! Flow: push-to-talk dictation for Windows. Hold a key, speak, release — text
+//! Flow: push-to-talk dictation for Windows and Linux. Hold a key, speak, release — text
 //! lands at the cursor.
 //!
 //! One executable, three processes:
@@ -7,7 +7,7 @@
 //! - `Flow.exe --settings-window [--page <id>]` — the settings window, started
 //!   by the tray app while it is open.
 
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 // Callbacks between services are spelled out where they are wired.
 #![allow(clippy::type_complexity)]
 

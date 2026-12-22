@@ -22,7 +22,20 @@ parking_lot = { workspace = true }
 rfd = { workspace = true }
 log = { workspace = true }
 
-[dependencies.windows]
+# The file picker goes through the XDG desktop portal on Linux (no GTK).
+[target.'cfg(target_os = "linux")'.dependencies]
+softbuffer = { workspace = true }
+# The app id and the launcher's activation token are set only with these features.
+egui-winit = { workspace = true, features = ["wayland", "x11"] }
+# The clipboard: smithay on Wayland (through the window's own connection), arboard on X11.
+smithay-clipboard = "0.7.2"
+arboard = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies.rfd]
+workspace = true
+features = ["xdg-portal", "wayland"]
+
+[target.'cfg(windows)'.dependencies.windows]
 workspace = true
 features = [
   "Win32_Foundation",

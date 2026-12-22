@@ -4,8 +4,10 @@
 //!
 //! The DLLs are copied from `FLOW_TEST_TRANSCRIBE_DIR` (default: the installed
 //! Electron app's `@transcribe-cpp\win32-x64-cpu-vulkan`) into an `engine`
-//! folder next to the host executable, the layout the app ships with. Models
-//! are read from `FLOW_TEST_MODELS_DIR` (default `%LOCALAPPDATA%\Flow\models`).
+//! folder next to the host executable, the layout the app ships with. On Linux,
+//! run `scripts/stage-engine.sh target/debug` first instead. Models are read from
+//! `FLOW_TEST_MODELS_DIR` (default `%LOCALAPPDATA%\Flow\models`, or
+//! `~/.local/share/flow/models` on Linux).
 
 mod common;
 
@@ -39,7 +41,11 @@ fn install_library() {
     static DONE: OnceLock<()> = OnceLock::new();
     DONE.get_or_init(|| {
         let _ = log::set_logger(&StderrLogger).map(|()| log::set_max_level(log::LevelFilter::Info));
-        let source = std::env::var_os("FLOW_TEST_TRANSCRIBE_DIR").map(PathBuf::from).unwrap_or_else(|| {
+        let source = std::env::var_os("FLOW_TEST_TRANSCRIBE_DIR").map(PathBuf::from);
+        if !cfg!(windows) && source.is_none() {
+            return; // staged by scripts/stage-engine.sh
+        }
+        let source = source.unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join(
                 "Programs\\Flow\\resources\\app.asar.unpacked\\node_modules\\@transcribe-cpp\\win32-x64-cpu-vulkan",
             )
@@ -48,7 +54,7 @@ fn install_library() {
         std::fs::create_dir_all(&target).unwrap();
         for entry in std::fs::read_dir(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display())) {
             let path = entry.unwrap().path();
-            let is_dll = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
+            let is_dll = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(std::env::consts::DLL_EXTENSION));
             if !is_dll {
                 continue;
             }
@@ -73,9 +79,14 @@ fn client() -> Arc<EngineClient> {
 }
 
 fn models_dir() -> PathBuf {
-    std::env::var_os("FLOW_TEST_MODELS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("Flow\\models"))
+    if let Some(dir) = std::env::var_os("FLOW_TEST_MODELS_DIR") {
+        return PathBuf::from(dir);
+    }
+    if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("Flow\\models")
+    } else {
+        PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share/flow/models")
+    }
 }
 
 fn models() -> Vec<(PathBuf, u64)> {
@@ -101,8 +112,11 @@ fn smallest() -> Option<PathBuf> {
     models().into_iter().next().map(|(p, _)| p)
 }
 
-fn parakeet() -> Option<PathBuf> {
-    models().into_iter().map(|(p, _)| p).find(|p| p.to_string_lossy().to_lowercase().contains("parakeet"))
+fn model_for(family: &str) -> Option<PathBuf> {
+    models()
+        .into_iter()
+        .map(|(p, _)| p)
+        .find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().contains(family)))
 }
 
 fn words(text: &str) -> String {
@@ -179,7 +193,7 @@ async fn transcribes_jfk_with_the_smallest_model() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs transcribe.dll and the Parakeet model"]
 async fn transcribes_jfk_with_parakeet() {
-    let Some(path) = parakeet() else { return eprintln!("no Parakeet model in {}", models_dir().display()) };
+    let Some(path) = model_for("parakeet") else { return eprintln!("no Parakeet model in {}", models_dir().display()) };
     for device in [EngineDevice::Auto, EngineDevice::Cpu] {
         let client = client();
         transcribe_jfk(&client, &model_ref(&path, device)).await;
@@ -223,10 +237,12 @@ async fn cancel_mid_way(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs transcribe.dll and a model"]
+#[ignore = "needs the staged engine and the Moonshine model"]
 async fn cancels_a_transcription_mid_way() {
     // Moonshine polls the abort callback during an offline run.
-    let Some(path) = smallest() else { return };
+    let Some(path) = model_for("moonshine") else {
+        return eprintln!("no Moonshine model in {}", models_dir().display());
+    };
     let client = client();
     let model = model_ref(&path, EngineDevice::Cpu);
     let (full_ms, outcome, ms) = cancel_mid_way(&client, &model).await;
@@ -246,7 +262,7 @@ async fn cancels_a_transcription_mid_way() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs transcribe.dll and the Parakeet model"]
 async fn parakeet_cancellation() {
-    let Some(path) = parakeet() else { return };
+    let Some(path) = model_for("parakeet") else { return };
     let client = client();
     let (_, outcome, _) = cancel_mid_way(&client, &model_ref(&path, EngineDevice::Cpu)).await;
     match outcome {

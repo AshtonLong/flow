@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 authors = ["Flow contributors"]
@@ -68,6 +68,15 @@ png = "0.17"
 raw-window-handle = "0.6"
 tokio-util = "0.7"
 windows = { version = "0.62" }
+
+# Linux only.
+arboard = { version = "3", default-features = false }
+evdev = "0.13"
+ksni = "0.3"
+libc = "0.2"
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+x11rb = { version = "0.13", features = ["randr", "render", "shape", "xfixes"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [profile.release]
 opt-level = 3

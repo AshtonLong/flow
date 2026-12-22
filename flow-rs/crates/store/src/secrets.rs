@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -18,6 +18,18 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value};
 
 use crate::fs_util::{with_suffix, write_file_atomic};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+#[path = "secrets/windows.rs"]
+mod windows_cipher;
+
+/// The cipher the app uses, chosen by OS.
+#[cfg(target_os = "linux")]
+pub use linux::system_cipher;
+#[cfg(windows)]
+pub use windows_cipher::system_cipher;
 
 /// Encrypts and decrypts single values. Stands in for Electron's `safeStorage`.
 pub trait SecretCipher: Send + Sync {
@@ -194,143 +206,6 @@ impl SecretStore {
         let text = Value::Object(envelope).to_string();
         write_file_atomic(&self.path, text.as_bytes())?;
         Ok(())
-    }
-}
-
-// ── The system cipher ──────────────────────────────────────────────────────
-
-/// Tag on values Electron's `safeStorage` (Chromium `OSCrypt`) encrypted: a
-/// 12-byte nonce and the AES-256-GCM ciphertext with its 16-byte tag follow it.
-const SAFE_STORAGE_PREFIX: &[u8] = b"v10";
-const SAFE_STORAGE_NONCE: usize = 12;
-const SAFE_STORAGE_TAG: usize = 16;
-/// Prefix of `os_crypt.encrypted_key` in `Local State` once base64-decoded.
-const LOCAL_STATE_KEY_PREFIX: &[u8] = b"DPAPI";
-
-/// The cipher the app uses: Windows DPAPI for the current user. It also reads the
-/// values the Electron build wrote with `safeStorage`, whose AES key is kept,
-/// DPAPI-protected, in `<user_data_dir>\Local State`.
-pub fn system_cipher(user_data_dir: &Path) -> Arc<dyn SecretCipher> {
-    Arc::new(SystemCipher {
-        local_state: user_data_dir.join("Local State"),
-        available: OnceLock::new(),
-        legacy_key: OnceLock::new(),
-    })
-}
-
-struct SystemCipher {
-    local_state: PathBuf,
-    available: OnceLock<bool>,
-    legacy_key: OnceLock<Option<[u8; 32]>>,
-}
-
-impl SystemCipher {
-    /// The Electron build's AES key: `CryptUnprotectData` of `os_crypt.encrypted_key`
-    /// without its `DPAPI` prefix. Read once.
-    fn legacy_key(&self) -> Option<&[u8; 32]> {
-        self.legacy_key
-            .get_or_init(|| {
-                let key = read_legacy_key(&self.local_state);
-                if key.is_none() {
-                    log::warn!(target: "secrets", "no usable key in {}", self.local_state.display());
-                }
-                key
-            })
-            .as_ref()
-    }
-
-    fn decrypt_safe_storage(&self, data: &[u8]) -> Result<Vec<u8>, SecretError> {
-        use aes_gcm::aead::Aead as _;
-        use aes_gcm::{Aes256Gcm, KeyInit as _, Nonce};
-        let key = self.legacy_key().ok_or_else(|| {
-            SecretError::Cipher("The key the Electron build stored in Local State is unavailable.".into())
-        })?;
-        if data.len() < SAFE_STORAGE_NONCE + SAFE_STORAGE_TAG {
-            return Err(SecretError::Cipher("The stored value is too short.".into()));
-        }
-        let (nonce, ciphertext) = data.split_at(SAFE_STORAGE_NONCE);
-        Aes256Gcm::new(key.into())
-            .decrypt(Nonce::from_slice(nonce), ciphertext)
-            .map_err(|_| SecretError::Cipher("The stored value could not be decrypted.".into()))
-    }
-}
-
-fn read_legacy_key(local_state: &Path) -> Option<[u8; 32]> {
-    let text = fs::read_to_string(local_state).ok()?;
-    let json: Value = serde_json::from_str(&text).ok()?;
-    let encoded = json.get("os_crypt")?.get("encrypted_key")?.as_str()?;
-    let blob = STANDARD.decode(encoded).ok()?;
-    let protected = blob.strip_prefix(LOCAL_STATE_KEY_PREFIX)?;
-    let key = dpapi::unprotect(protected).ok()?;
-    <[u8; 32]>::try_from(key.as_slice()).ok()
-}
-
-impl SecretCipher for SystemCipher {
-    fn is_available(&self) -> bool {
-        *self.available.get_or_init(|| dpapi::protect(b"flow").is_ok())
-    }
-
-    /// A bare DPAPI blob: Chromium's format before "v10", which Electron's
-    /// `safeStorage` still decrypts, so keys saved here survive going back to the
-    /// Electron build. DPAPI blobs start with a version dword, never "v10".
-    fn encrypt(&self, plain: &str) -> Result<Vec<u8>, SecretError> {
-        dpapi::protect(plain.as_bytes())
-    }
-
-    fn decrypt(&self, data: &[u8]) -> Result<String, SecretError> {
-        let plain = if let Some(rest) = data.strip_prefix(SAFE_STORAGE_PREFIX) {
-            self.decrypt_safe_storage(rest)?
-        } else {
-            dpapi::unprotect(data)?
-        };
-        String::from_utf8(plain).map_err(|_| SecretError::Cipher("The stored value is not text.".into()))
-    }
-}
-
-/// Windows DPAPI for the current user (`CryptProtectData` / `CryptUnprotectData`).
-pub(crate) mod dpapi {
-    use super::SecretError;
-    use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-    };
-    use windows::core::w;
-
-    fn blob_of(data: &[u8]) -> Result<CRYPT_INTEGER_BLOB, SecretError> {
-        let len = u32::try_from(data.len()).map_err(|_| SecretError::Cipher("The value is too large.".into()))?;
-        Ok(CRYPT_INTEGER_BLOB { cbData: len, pbData: data.as_ptr().cast_mut() })
-    }
-
-    /// Copies out and frees a blob the system allocated.
-    fn take(blob: CRYPT_INTEGER_BLOB) -> Vec<u8> {
-        if blob.pbData.is_null() {
-            return Vec::new();
-        }
-        // SAFETY: on success the API returns `cbData` readable bytes at `pbData`,
-        // allocated with LocalAlloc; they are copied before being freed exactly once.
-        unsafe {
-            let bytes = std::slice::from_raw_parts(blob.pbData, blob.cbData as usize).to_vec();
-            LocalFree(Some(HLOCAL(blob.pbData.cast())));
-            bytes
-        }
-    }
-
-    pub(crate) fn protect(data: &[u8]) -> Result<Vec<u8>, SecretError> {
-        let input = blob_of(data)?;
-        let mut output = CRYPT_INTEGER_BLOB::default();
-        // SAFETY: `input` points at `data`, which outlives the call; the API only reads it.
-        unsafe { CryptProtectData(&input, w!(""), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output) }
-            .map_err(|error| SecretError::Cipher(format!("Encryption failed: {}", error.message())))?;
-        Ok(take(output))
-    }
-
-    pub(crate) fn unprotect(data: &[u8]) -> Result<Vec<u8>, SecretError> {
-        let input = blob_of(data)?;
-        let mut output = CRYPT_INTEGER_BLOB::default();
-        // SAFETY: as above.
-        unsafe { CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output) }
-            .map_err(|error| SecretError::Cipher(format!("Decryption failed: {}", error.message())))?;
-        Ok(take(output))
     }
 }
 

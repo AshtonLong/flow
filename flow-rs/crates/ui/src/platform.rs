@@ -1,13 +1,22 @@
 //! The few Win32 calls the settings window makes itself: the system theme
 //! before the main process answers, high-contrast system colours, the window's
 //! DWM attributes (Mica), the maximise button for snap layouts, the clipboard, and (for the mock only) the keyboard state.
+//! On Linux the theme and the clipboard come from `platform/linux.rs`; the rest has no counterpart there.
 
 #![allow(unsafe_code)]
 
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+pub use linux::{clipboard, system_theme, wayland_session};
+
+#[cfg(not(target_os = "linux"))]
 use flow_core::types::ThemeInfo;
 
 /// The Windows theme as the window can see it without the main process: the
 /// stand-in for the TS `matchMedia` fallback in `lib/theme.ts`.
+#[cfg(not(target_os = "linux"))]
 pub fn system_theme() -> ThemeInfo {
     ThemeInfo {
         dark: !apps_use_light_theme(),
@@ -75,15 +84,15 @@ fn client_area_animation() -> bool {
     ok.is_err() || on.as_bool()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn apps_use_light_theme() -> bool {
     true
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn high_contrast_on() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn client_area_animation() -> bool {
     true
 }
@@ -540,7 +549,7 @@ pub mod clipboard {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub mod clipboard {
     pub fn get_text() -> Option<String> {
         None

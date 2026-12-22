@@ -12,9 +12,11 @@ use crate::components::{
 };
 use crate::util::format::format_duration;
 
+const LINUX: bool = cfg!(target_os = "linux");
+
 fn themes() -> [SelectOption<ThemeSetting>; 3] {
     [
-        SelectOption::new(ThemeSetting::System, "Use Windows setting"),
+        SelectOption::new(ThemeSetting::System, if LINUX { "Use system setting" } else { "Use Windows setting" }),
         SelectOption::new(ThemeSetting::Light, "Light"),
         SelectOption::new(ThemeSetting::Dark, "Dark"),
     ]
@@ -66,15 +68,22 @@ impl Page for General {
         page_header(ui, "General", None);
 
         Group::new("App").show(ui, |ui| {
-            SettingRow::new("Launch at login", "Start Flow in the system tray when you sign in to Windows.").show(
-                ui,
-                |ui| {
-                    if let Some(v) = Toggle::new(general.launch_at_login).show(ui).changed {
-                        cx.config.set(path!["general", "launch_at_login"], v);
-                    }
-                },
-            );
-            SettingRow::new("Theme", "Light, dark, or whatever Windows is set to.").show(ui, |ui| {
+            let login = if LINUX {
+                "Start Flow in the background when you log in."
+            } else {
+                "Start Flow in the system tray when you sign in to Windows."
+            };
+            SettingRow::new("Launch at login", login).show(ui, |ui| {
+                if let Some(v) = Toggle::new(general.launch_at_login).show(ui).changed {
+                    cx.config.set(path!["general", "launch_at_login"], v);
+                }
+            });
+            let theme = if LINUX {
+                "Light, dark, or whatever your desktop is set to."
+            } else {
+                "Light, dark, or whatever Windows is set to."
+            };
+            SettingRow::new("Theme", theme).show(ui, |ui| {
                 if let Some(v) = Select::new("general.theme", Some(&general.theme), &themes()).show(ui).changed {
                     cx.config.set(path!["general", "theme"], v);
                 }
@@ -107,7 +116,11 @@ impl Page for General {
             }
             SettingRow::new(
                 "Keep microphone warm",
-                "Recording starts faster, but the Windows microphone indicator stays on all the time.",
+                if LINUX {
+                    "Recording starts faster, but the desktop's microphone indicator may stay on all the time."
+                } else {
+                    "Recording starts faster, but the Windows microphone indicator stays on all the time."
+                },
             )
             .show(ui, |ui| {
                 if let Some(v) = Toggle::new(audio.keep_mic_warm).show(ui).changed {

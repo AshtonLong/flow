@@ -31,7 +31,10 @@ async fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> boo
 
 /// Stops one of our own engine processes, by PID.
 fn kill(pid: u32) {
-    let status = std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output().unwrap();
+    let pid = pid.to_string();
+    let (program, args) =
+        if cfg!(windows) { ("taskkill", ["/F", "/PID", &pid]) } else { ("kill", ["-s", "KILL", &pid]) };
+    let status = std::process::Command::new(program).args(args).output().unwrap();
     assert!(status.status.success(), "{status:?}");
 }
 
@@ -163,10 +166,14 @@ async fn shutdown_rejects_what_is_pending() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_process_that_exits_before_saying_hello_fails_the_start() {
-    let cmd = std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
+    let (cmd, flag) = if cfg!(windows) {
+        (std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into()), "/c")
+    } else {
+        ("/bin/sh".into(), "-c")
+    };
     let client = EngineClient::new(EngineOptions {
         exe: PathBuf::from(cmd),
-        args: vec!["/c".into(), "exit 3".into()],
+        args: vec![flag.into(), "exit 3".into()],
         ..options()
     });
     assert_eq!(client.trim(&[0.0; 16]).await.unwrap_err(), EngineError::new("The speech engine exited (code 3)"));

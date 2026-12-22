@@ -165,6 +165,8 @@ impl Controller {
                 Cmd::Shutdown => break,
             }
         }
+        // Only the Windows one holds something to release.
+        #[cfg_attr(not(windows), allow(clippy::drop_non_drop))]
         drop(watcher);
         this.drop_handle();
         this.opener = None;
@@ -226,6 +228,7 @@ impl Controller {
         if let Some(handle) = &self.handle
             && !handle.ended()
             && self.handle_device == opts.device_id
+            && !handle.outdated()
         {
             match handle.resume(Some(self.mic_sink()), None, true) {
                 Ok(()) => {

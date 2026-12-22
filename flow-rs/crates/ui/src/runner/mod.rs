@@ -1,12 +1,15 @@
 //! The window's event loop: winit and egui-winit for the window and input,
-//! [`crate::render`] to paint, and a GDI DIB section to present. This
-//! replaces eframe, whose renderers both need a GPU context (60–90 MB of
+//! [`crate::render`] to paint, and a GDI DIB section (softbuffer on Linux) to
+//! present. This replaces eframe, whose renderers both need a GPU context (60–90 MB of
 //! driver memory for a settings window).
 //!
 //! Repaints happen only when egui asks (input, `request_repaint`, timers),
 //! paced to the monitor's refresh rate, so an idle window uses no CPU.
 
+#[cfg(not(target_os = "linux"))]
 mod gdi;
+#[cfg(target_os = "linux")]
+mod soft;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,6 +21,10 @@ use egui_winit::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, Eve
 use egui_winit::winit::window::{Window, WindowId};
 
 use crate::render::{self, Renderer, Target};
+#[cfg(not(target_os = "linux"))]
+use gdi::Surface;
+#[cfg(target_os = "linux")]
+use soft::Surface;
 
 /// What the event loop drives.
 pub(crate) trait App {
@@ -48,7 +55,7 @@ struct Running<A> {
     window: Arc<Window>,
     egui: egui_winit::State,
     app: A,
-    surface: gdi::Surface,
+    surface: Surface,
     info: ViewportInfo,
     shown: bool,
 }
@@ -66,6 +73,10 @@ struct Runner<A> {
     last_frame: Option<Instant>,
     /// The shortest time between frames (the monitor's refresh period).
     frame_interval: Duration,
+    /// `frame_interval` is still a guess: Wayland tells which monitor the
+    /// window is on only once it shows.
+    #[cfg(target_os = "linux")]
+    guessed_interval: bool,
     stats: Option<Stats>,
     error: Option<String>,
     /// We asked for the coming `RedrawRequested` (else Windows did, and wants every pixel).
@@ -133,6 +144,8 @@ pub(crate) fn run<A: App + 'static>(
         repaint_at: None,
         last_frame: None,
         frame_interval: if paced { Duration::from_micros(16_667) } else { Duration::ZERO },
+        #[cfg(target_os = "linux")]
+        guessed_interval: paced,
         stats: std::env::var_os("FLOW_FRAME_STATS").map(|_| Stats::default()),
         error: None,
         redraw_requested: false,
@@ -159,6 +172,12 @@ fn hwnd_of(_window: &Window) -> isize {
     0
 }
 
+/// The time between two refreshes of the monitor the window is on, if known.
+fn refresh_interval(window: &Window) -> Option<Duration> {
+    let refresh = window.current_monitor()?.refresh_rate_millihertz().filter(|&r| r > 0)?;
+    Some(Duration::from_secs_f64(1000.0 / f64::from(refresh)))
+}
+
 impl<A: App> Runner<A> {
     fn create_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let attributes = egui_winit::create_winit_window_attributes(&self.ctx, self.builder.clone());
@@ -172,11 +191,10 @@ impl<A: App> Runner<A> {
             let y = m_pos.y + (m_size.height as i32 - size.height as i32) / 2;
             window.set_outer_position(egui_winit::winit::dpi::PhysicalPosition::new(x.max(m_pos.x), y.max(m_pos.y)));
         }
-        if let Some(refresh) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz())
-            && !self.frame_interval.is_zero()
-            && refresh > 0
+        if !self.frame_interval.is_zero()
+            && let Some(interval) = refresh_interval(&window)
         {
-            self.frame_interval = Duration::from_secs_f64(1000.0 / f64::from(refresh));
+            self.frame_interval = interval;
         }
         let mut egui = egui_winit::State::new(
             self.ctx.clone(),
@@ -188,7 +206,18 @@ impl<A: App> Runner<A> {
         );
         egui.init_accesskit(event_loop, &window, self.proxy.clone());
         let hwnd = hwnd_of(&window);
-        let surface = gdi::Surface::new(hwnd).ok_or("could not create the drawing surface")?;
+        #[cfg(not(target_os = "linux"))]
+        let surface = Surface::new(hwnd).ok_or("could not create the drawing surface")?;
+        #[cfg(target_os = "linux")]
+        let surface = {
+            // Cut, copy and paste stay plain key presses, which the app turns
+            // into clipboard events: egui-winit's own clipboard is not built in.
+            egui.set_clipboard_shortcuts(false);
+            crate::platform::clipboard::connect(&window);
+            // There is no HWND to hand over, so the file dialogs get their owner here.
+            crate::components::file_dialog::set_owner(&self.ctx, &window);
+            Surface::new(&window).map_err(|e| format!("could not create the drawing surface: {e}"))?
+        };
         let mut info = ViewportInfo::default();
         egui_winit::update_viewport_info(&mut info, &self.ctx, &window, true);
         let create = self.create.take().ok_or("the app was already created")?;
@@ -218,12 +247,36 @@ impl<A: App> Runner<A> {
         let minimized = window.is_minimized().unwrap_or(false);
         let mut actions = Vec::new();
         let mut close = false;
+        #[cfg(target_os = "linux")]
+        let mut handed_over = false;
         for (id, viewport) in output.viewport_output {
             if id != ViewportId::ROOT {
                 continue;
             }
             close |= viewport.commands.contains(&ViewportCommand::Close);
+            #[cfg(target_os = "linux")]
+            {
+                handed_over |= viewport
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, ViewportCommand::StartDrag | ViewportCommand::BeginResize(_)));
+            }
             egui_winit::process_viewport_commands(&self.ctx, info, viewport.commands, window, &mut actions);
+        }
+
+        // Moving or resizing, the compositor keeps the pointer until the button
+        // is up and never reports that, so egui would think it still held.
+        // (On Windows winit sends the release itself.)
+        #[cfg(target_os = "linux")]
+        if handed_over {
+            let (pos, modifiers) = self.ctx.input(|i| (i.pointer.latest_pos(), i.modifiers));
+            egui.egui_input_mut().events.push(egui::Event::PointerButton {
+                pos: pos.unwrap_or_default(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            });
+            self.repaint_at = Some(frame_start);
         }
 
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -271,6 +324,13 @@ impl<A: App> Runner<A> {
             window.set_visible(true);
             window.focus_window();
         }
+        #[cfg(target_os = "linux")]
+        if self.guessed_interval
+            && let Some(interval) = refresh_interval(window)
+        {
+            self.frame_interval = interval;
+            self.guessed_interval = false;
+        }
         if close || info.events.iter().any(|e| matches!(e, egui::ViewportEvent::Close)) {
             event_loop.exit();
         }
@@ -282,6 +342,14 @@ impl<A: App> Runner<A> {
 }
 
 impl<A: App> ApplicationHandler<UserEvent> for Runner<A> {
+    /// The window, its surface and the clipboard use the event loop's display
+    /// connection, so they go before it does.
+    #[cfg(target_os = "linux")]
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        crate::platform::clipboard::disconnect();
+        self.running = None;
+    }
+
     fn new_events(&mut self, _event_loop: &ActiveEventLoop, _cause: StartCause) {}
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {

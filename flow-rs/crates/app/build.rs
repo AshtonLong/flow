@@ -1,5 +1,6 @@
 //! Embeds the app icon, version information and the application manifest
-//! (per-monitor DPI awareness, UTF-8, long paths) into Flow.exe.
+//! (per-monitor DPI awareness, UTF-8, long paths) into Flow.exe. Does nothing
+//! when building for another OS.
 
 use std::path::PathBuf;
 
@@ -8,6 +9,10 @@ fn rc_path(path: &std::path::Path) -> String {
 }
 
 fn main() {
+    // Windows resources only; the Linux build has nothing to embed.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let icon = manifest_dir.join("../../../resources/icons/icon.ico");
     let manifest = manifest_dir.join("resources/Flow.manifest");

@@ -107,8 +107,214 @@ fn play(sound: &'static [u8]) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn play(sound: &'static [u8]) {
+    linux::play(sound);
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn play(_sound: &'static [u8]) {}
+
+/// Playback on the default output device. Each sound opens its own stream on a
+/// short-lived thread, so nothing is held (or heard by the sound server)
+/// between sounds.
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, SupportedBufferSize};
+    use crossbeam_channel::{Sender, bounded};
+
+    use super::RATE;
+
+    /// How long the device may take to ask for the whole sound beyond its length.
+    const PATIENCE: Duration = Duration::from_secs(2);
+    /// Lets the device play what it has buffered before the stream is closed.
+    const DRAIN: Duration = Duration::from_millis(250);
+
+    /// The newest sound's number. A new sound cuts off the previous one, as
+    /// `PlaySound` does.
+    static NEWEST: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn play(sound: &'static [u8]) {
+        let number = NEWEST.fetch_add(1, Ordering::Relaxed) + 1;
+        let thread = std::thread::Builder::new().name("flow-sound".into()).spawn(move || {
+            if let Err(err) = play_now(sound, number) {
+                log::debug!(target: "overlay", "sound did not play: {err}");
+            }
+        });
+        if let Err(err) = thread {
+            log::debug!(target: "overlay", "sound did not play: {err}");
+        }
+    }
+
+    fn play_now(sound: &[u8], number: u64) -> Result<(), cpal::Error> {
+        let Some(device) = cpal::default_host().default_output_device() else {
+            log::debug!(target: "overlay", "no output device for sounds");
+            return Ok(());
+        };
+        let config = device.default_output_config()?;
+        let format = config.sample_format();
+        // PulseAudio's own default is two seconds, too long for a beep.
+        let buffer_size = match *config.buffer_size() {
+            SupportedBufferSize::Range { min, max } => {
+                BufferSize::Fixed((config.sample_rate() / 50).clamp(min, max.max(min)))
+            }
+            SupportedBufferSize::Unknown => BufferSize::Default,
+        };
+        let config = cpal::StreamConfig { buffer_size, ..config.config() };
+        let samples = resample(&wav_samples(sound), RATE, config.sample_rate);
+        let length = Duration::from_secs_f64(samples.len() as f64 / f64::from(config.sample_rate.max(1)));
+        let (done, finished) = bounded(1);
+        let voice = Voice { samples, next: 0, number, done: Some(done) };
+        let stream = match format {
+            SampleFormat::F32 => open::<f32>(&device, config, voice)?,
+            SampleFormat::F64 => open::<f64>(&device, config, voice)?,
+            SampleFormat::I16 => open::<i16>(&device, config, voice)?,
+            SampleFormat::U16 => open::<u16>(&device, config, voice)?,
+            SampleFormat::I24 => open::<cpal::I24>(&device, config, voice)?,
+            SampleFormat::I32 => open::<i32>(&device, config, voice)?,
+            SampleFormat::U8 => open::<u8>(&device, config, voice)?,
+            other => {
+                log::debug!(target: "overlay", "sounds do not support {other} output");
+                return Ok(());
+            }
+        };
+        stream.play()?;
+        if finished.recv_timeout(length + PATIENCE).is_ok() {
+            std::thread::sleep(length + DRAIN);
+        }
+        Ok(())
+    }
+
+    /// A sound being played, on the device's audio thread.
+    struct Voice {
+        samples: Vec<f32>,
+        next: usize,
+        number: u64,
+        /// Reports once that every sample was handed over.
+        done: Option<Sender<()>>,
+    }
+
+    impl Voice {
+        /// Fills interleaved frames with the sound on every channel, then silence.
+        fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize) {
+            if NEWEST.load(Ordering::Relaxed) != self.number {
+                self.next = self.samples.len();
+            }
+            for frame in out.chunks_mut(channels.max(1)) {
+                let sample = self.samples.get(self.next).copied().unwrap_or(0.0);
+                self.next += 1;
+                frame.fill(T::from_sample(sample));
+            }
+            if self.next >= self.samples.len()
+                && let Some(done) = self.done.take()
+            {
+                let _ = done.try_send(());
+            }
+        }
+    }
+
+    fn open<T: SizedSample + FromSample<f32>>(
+        device: &cpal::Device,
+        config: cpal::StreamConfig,
+        mut voice: Voice,
+    ) -> Result<cpal::Stream, cpal::Error> {
+        let channels = usize::from(config.channels);
+        device.build_output_stream::<T, _, _>(
+            config,
+            move |out, _| voice.fill(out, channels),
+            |err| log::debug!(target: "overlay", "sound output: {err}"),
+            None,
+        )
+    }
+
+    /// The samples of a WAV made by [`super::wav`].
+    fn wav_samples(wav: &[u8]) -> Vec<f32> {
+        let data = wav.get(44..).unwrap_or_default();
+        data.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32767.0).collect()
+    }
+
+    /// Linear interpolation: the sounds are sines far below either rate.
+    fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
+        if from == to || to == 0 {
+            return samples.to_vec();
+        }
+        let step = f64::from(from) / f64::from(to);
+        let n = (samples.len() as f64 / step).ceil() as usize;
+        let at = |i: usize| samples.get(i).copied().unwrap_or(0.0);
+        (0..n)
+            .map(|i| {
+                let pos = i as f64 * step;
+                let (i, t) = (pos as usize, pos.fract() as f32);
+                at(i) * (1.0 - t) + at(i + 1) * t
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn voice(samples: &[f32], number: u64) -> (Voice, crossbeam_channel::Receiver<()>) {
+            let (done, finished) = bounded(1);
+            (Voice { samples: samples.to_vec(), next: 0, number, done: Some(done) }, finished)
+        }
+
+        /// One test, as the voices share the counter.
+        #[test]
+        fn fills_every_channel_then_silence_and_yields_to_a_newer_sound() {
+            let number = NEWEST.fetch_add(1, Ordering::Relaxed) + 1;
+            let (mut v, finished) = voice(&[0.5, -0.5, 0.25], number);
+            let mut out = [9.0f32; 4];
+            v.fill(&mut out, 2);
+            assert_eq!(out, [0.5, 0.5, -0.5, -0.5]);
+            assert!(finished.try_recv().is_err());
+            v.fill(&mut out, 2);
+            assert_eq!(out, [0.25, 0.25, 0.0, 0.0]);
+            assert!(finished.try_recv().is_ok());
+
+            let (mut old, finished) = voice(&[0.5; 100], number);
+            NEWEST.fetch_add(1, Ordering::Relaxed);
+            old.fill(&mut out, 1);
+            assert_eq!(out, [0.0; 4]);
+            assert!(finished.try_recv().is_ok());
+        }
+
+        #[test]
+        #[ignore = "plays the start sound; needs an output device"]
+        fn plays_on_the_default_device() {
+            let sound = super::super::wav(&super::super::synthesize(520.0, 780.0, 90.0, 0.05));
+            assert!(cpal::default_host().default_output_device().is_some());
+            let start = std::time::Instant::now();
+            let number = NEWEST.fetch_add(1, Ordering::Relaxed) + 1;
+            play_now(&sound, number).expect("plays");
+            // Not the patience: the device took every sample.
+            assert!(start.elapsed() < PATIENCE, "{:?}", start.elapsed());
+        }
+
+        #[test]
+        fn wav_samples_round_trip() {
+            let read = wav_samples(&super::super::wav(&[0.0, 0.5, -0.5]));
+            assert_eq!(read.len(), 3);
+            assert!((read[1] - 0.5).abs() < 1e-4 && (read[2] + 0.5).abs() < 1e-4);
+            assert!(wav_samples(b"RIFF").is_empty());
+        }
+
+        #[test]
+        fn resampling_keeps_length_and_level() {
+            let blip = super::super::synthesize(520.0, 780.0, 90.0, 0.05);
+            assert_eq!(resample(&blip, RATE, RATE), blip);
+            let out = resample(&blip, RATE, 44_100);
+            let expected = blip.len() as f64 * 44_100.0 / f64::from(RATE);
+            assert!((out.len() as f64 - expected).abs() <= 1.0);
+            let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(peak <= 0.05 + 1e-6 && peak > 0.045, "peak {peak}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

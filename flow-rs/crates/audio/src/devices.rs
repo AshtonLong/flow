@@ -13,7 +13,7 @@ pub struct Microphone {
     /// Stored in `audio.input_device`. Labels are stable across runs; ids are not
     /// guaranteed to be.
     pub label: String,
-    /// The Windows endpoint id.
+    /// The Windows endpoint id; on Linux the PulseAudio source name (or ALSA PCM).
     pub id: String,
 }
 
@@ -37,6 +37,7 @@ fn strip_usb_suffix(label: &str) -> &str {
 /// Chromium's label suffix for a USB device, from the instance id of the
 /// controller the endpoint is connected to: `USB\VID_1532&PID_0531&MI_00\…`
 /// gives `" (1532:0531)"`. Other buses get none.
+#[cfg(any(windows, test))]
 fn usb_suffix(instance_id: &str) -> Option<String> {
     let id = instance_id.to_ascii_uppercase();
     let rest = id.strip_prefix("USB\\")?;
@@ -93,6 +94,13 @@ pub(crate) fn resolve(device: &str) -> Result<(cpal::Device, bool), CaptureError
         }
     }
     Err(CaptureError::not_connected(device))
+}
+
+/// The id of the default microphone right now. For systems without device
+/// notifications: a warm microphone checks it is still the default before use.
+#[cfg(not(windows))]
+pub(crate) fn default_id() -> Option<String> {
+    Some(cpal::default_host().default_input_device()?.id().ok()?.id().to_string())
 }
 
 /// Calls back whenever a microphone or speaker is added, removed, enabled,
@@ -279,11 +287,32 @@ mod endpoints {
     }
 }
 
+/// The sound server's sources, labelled with their descriptions ("Yeti Stereo
+/// Microphone Analog Stereo"), or ALSA's inputs when no sound server runs.
 #[cfg(not(windows))]
 mod endpoints {
+    use cpal::traits::{DeviceTrait, HostTrait};
+
     use super::Microphone;
-    pub(super) fn capture_endpoints() -> Result<Vec<Microphone>, std::io::Error> {
-        Ok(Vec::new())
+
+    /// Every output has a "monitor" source that records what it plays; it is not a microphone.
+    const MONITOR_SUFFIX: &str = ".monitor";
+
+    pub(super) fn capture_endpoints() -> Result<Vec<Microphone>, cpal::Error> {
+        let mut out: Vec<Microphone> = Vec::new();
+        for device in cpal::default_host().input_devices()? {
+            let (Ok(id), Ok(description)) = (device.id(), device.description()) else { continue };
+            let id = id.id().to_string();
+            let name = description.name().trim();
+            if id.is_empty() || name.is_empty() || id.ends_with(MONITOR_SUFFIX) {
+                continue;
+            }
+            // Settings store the label, so two identical devices need different ones.
+            let copies = out.iter().filter(|m| m.label == name || m.label.starts_with(&format!("{name} #"))).count();
+            let label = if copies == 0 { name.to_string() } else { format!("{name} #{}", copies + 1) };
+            out.push(Microphone { label, id });
+        }
+        Ok(out)
     }
 }
 

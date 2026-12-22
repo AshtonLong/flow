@@ -4,29 +4,31 @@
 
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
-use flow_core::types::ThemeInfo;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
-use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{
+use ::windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use ::windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
+use ::windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use ::windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
     RegQueryValueExW, RegSetValueExW,
 };
-use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
-use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{
+use ::windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
+use ::windows::Win32::System::Threading::CreateMutexW;
+use ::windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use ::windows::Win32::UI::Shell::ShellExecuteW;
+use ::windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetMessageW, MSG, PBT_APMRESUMEAUTOMATIC,
     PBT_APMRESUMESUSPEND, PostMessageW, PostQuitMessage, RegisterClassW, SPI_GETCLIENTAREAANIMATION,
     SPI_GETHIGHCONTRAST, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SystemParametersInfoW,
     TranslateMessage, WM_APP, WM_COPYDATA, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED, WTS_SESSION_LOCK,
 };
-use windows::core::{PCWSTR, w};
+use ::windows::core::{PCWSTR, w};
+use flow_core::types::ThemeInfo;
+
+use super::{Handler, SystemEvent};
 
 const WINDOW_CLASS: PCWSTR = w!("FlowMainWindow.rs");
 /// `WM_COPYDATA` tag for a second instance's command line.
@@ -40,19 +42,6 @@ const WM_FLOW_QUIT: u32 = WM_APP + 2;
 const RUN_VALUE: PCWSTR = w!("computer.flow.dictation");
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum SystemEvent {
-    /// Another `Flow.exe` was started; these are its arguments.
-    SecondInstance(Vec<String>),
-    /// The machine woke from sleep.
-    Resumed,
-    /// The session was locked.
-    Locked,
-    /// The colour scheme, accent, contrast or animation settings changed.
-    SettingsChanged,
-}
-
-type Handler = Arc<dyn Fn(SystemEvent) + Send + Sync>;
 static HANDLER: OnceLock<Handler> = OnceLock::new();
 static WINDOW: OnceLock<isize> = OnceLock::new();
 
@@ -138,7 +127,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 }
 
 /// Creates the hidden window that receives system broadcasts. Main thread only.
-pub fn create_main_window(handler: Handler) -> windows::core::Result<()> {
+pub fn create_main_window(handler: Handler) -> ::windows::core::Result<()> {
     let _ = HANDLER.set(handler);
     unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -231,7 +220,7 @@ fn accent_color() -> String {
         return format!("#{r:02x}{g:02x}{b:02x}");
     }
     let mut argb = 0u32;
-    let mut opaque = windows::core::BOOL(0);
+    let mut opaque = ::windows::core::BOOL(0);
     if unsafe { DwmGetColorizationColor(&mut argb, &mut opaque) }.is_ok() {
         return format!("#{:06x}", argb & 0x00ff_ffff);
     }
@@ -253,7 +242,7 @@ fn high_contrast() -> bool {
 }
 
 fn reduced_motion() -> bool {
-    let mut animate = windows::core::BOOL(1);
+    let mut animate = ::windows::core::BOOL(1);
     let ok = unsafe {
         SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,
@@ -286,7 +275,7 @@ pub fn system_theme(setting: flow_core::config::ThemeSetting) -> ThemeInfo {
 // ── Launch at login ────────────────────────────────────────────────────────
 
 /// Adds or removes the `Run` entry that starts Flow hidden in the tray.
-pub fn set_launch_at_login(enabled: bool, exe: &Path) -> windows::core::Result<()> {
+pub fn set_launch_at_login(enabled: bool, exe: &Path) -> ::windows::core::Result<()> {
     unsafe {
         let mut key = HKEY::default();
         RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, Some(0), KEY_SET_VALUE | KEY_READ, &mut key).ok()?;
@@ -318,17 +307,17 @@ pub fn shell_open(target: &str) -> bool {
 /// Lets `pid` take the foreground (the settings window, when the tray asks for it).
 pub fn allow_set_foreground(pid: u32) {
     unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+        let _ = ::windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
     }
 }
 
 /// Opts the process into per-monitor DPI awareness and sets its AppUserModelID.
 pub fn init_process() {
     unsafe {
-        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
-            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        let _ = ::windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            ::windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         );
-        let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(w!("computer.flow.dictation"));
+        let _ = ::windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(w!("computer.flow.dictation"));
     }
 }
 

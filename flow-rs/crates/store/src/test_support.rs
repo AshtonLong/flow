@@ -95,6 +95,8 @@ impl FakeServer {
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let Some(server) = weak.upgrade() else { break };
+                // Small paced writes: Nagle and Linux's delayed ACK would otherwise hold them back 40 ms.
+                let _ = socket.set_nodelay(true);
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move {
                     if let Ok(stream) = acceptor.accept(socket).await {

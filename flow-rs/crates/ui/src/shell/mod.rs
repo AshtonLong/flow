@@ -170,6 +170,13 @@ impl SettingsApp {
                     if let Some(handle) = self.window {
                         platform::window::bring_to_front(handle);
                     }
+                    // Wayland has no way to raise a window, but the shell can point the user to it.
+                    #[cfg(target_os = "linux")]
+                    if !ctx.input(|i| i.focused) {
+                        ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Informational,
+                        ));
+                    }
                     if let Some(page) = page.as_deref().and_then(PageId::parse) {
                         *nav = Some(page);
                     }
@@ -451,6 +458,11 @@ impl crate::runner::App for SettingsApp {
         }
         chrome::caption_buttons(ui, window, dark);
         chrome::resize_edges(ui, window);
+        // Without a frame of their own, windows get no shadow either: draw the edge.
+        #[cfg(target_os = "linux")]
+        if self.shot.is_none() {
+            chrome::outline(ui, window, tokens(&ctx).line_strong);
+        }
 
         if let Some(next) = nav
             && next != self.page_id
@@ -463,7 +475,7 @@ impl crate::runner::App for SettingsApp {
             ctx.request_repaint();
         }
 
-        // egui-winit is built without its clipboard feature; copies go out through Win32.
+        // egui-winit is built without its clipboard feature; copies go out through ours.
         let copied: Vec<String> = ctx.output(|o| {
             o.commands
                 .iter()
