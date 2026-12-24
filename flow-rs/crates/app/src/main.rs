@@ -15,6 +15,7 @@ mod app;
 mod ipc;
 mod logger;
 mod paths;
+mod reflow;
 mod router;
 mod session;
 mod settings_host;

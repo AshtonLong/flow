@@ -16,6 +16,10 @@ use tokio_util::sync::CancellationToken;
 use crate::clipboard::{Clipboard, ClipboardEntry};
 use crate::platform::{Platform, PlatformError};
 
+mod read;
+
+pub use read::{FieldText, ReadOptions};
+
 /// How long to wait for Ctrl/Alt/Shift/Win to be released before inserting. A
 /// held modifier would turn the paste into another shortcut (Ctrl+Win+V), and
 /// the user may well be holding the hotkey for their next dictation, so this is
@@ -476,6 +480,9 @@ mod tests {
             state.log.push("clear".into());
             state.entries.clear();
         }
+        fn is_unselected_line(&self, text: &str) -> bool {
+            text.starts_with("line:")
+        }
     }
 
     // ── The platform ─────────────────────────────────────────────────────────
@@ -527,6 +534,19 @@ mod tests {
         send_panics: bool,
         /// The cancel token `type_text` was given.
         type_cancel: Option<CancellationToken>,
+        /// The focused text field, for the shortcuts that read it.
+        field: Option<Field>,
+    }
+
+    /// A text field as far as copying from it goes.
+    #[derive(Clone, Default)]
+    struct Field {
+        selected: String,
+        before: String,
+        /// Copies this when nothing is selected, as code editors do.
+        line: Option<String>,
+        /// Copies with its HTML, and has this after the cursor.
+        libreoffice: Option<String>,
     }
 
     type Hook = Box<dyn Fn(&FakePlatform) + Send + Sync>;
@@ -561,6 +581,7 @@ mod tests {
                     focus_unknown: false,
                     send_panics: false,
                     type_cancel: None,
+                    field: None,
                 }),
                 after_wait: Mutex::new(None),
             }
@@ -626,6 +647,27 @@ mod tests {
             }
             if !self.state.lock().can_send {
                 return false;
+            }
+            if let Some(field) = &mut self.state.lock().field {
+                match binding {
+                    "Ctrl+Insert" => {
+                        let copied =
+                            if field.selected.is_empty() { field.line.as_ref() } else { Some(&field.selected) };
+                        if let Some(copied) = copied {
+                            let mut entries = vec![ClipboardEntry::text(copied)];
+                            if field.libreoffice.is_some() {
+                                let html = b"<meta name=\"generator\" content=\"LibreOffice 25.8 (Linux)\"/>";
+                                entries.push(ClipboardEntry::new(0xc001, Some("text/html".into()), html.to_vec()));
+                            }
+                            self.clipboard.state.lock().entries = entries;
+                        }
+                    }
+                    "Ctrl+Shift+Home" => field.selected = field.before.clone(),
+                    "Ctrl+Shift+End" => field.selected = field.libreoffice.clone().unwrap_or_default(),
+                    "Right" => field.selected.clear(),
+                    _ => {}
+                }
+                return true;
             }
             // The target app reads whatever is on the clipboard at this moment.
             let line = format!("{}:{}", self.foreground(), self.clipboard.text());
@@ -1439,6 +1481,105 @@ mod tests {
             assert!(!seen.is_cancelled());
             cancel.cancel();
             assert!(seen.is_cancelled());
+        }
+    }
+
+    mod read {
+        use super::*;
+
+        fn field(selected: &str, before: &str) -> Field {
+            Field { selected: selected.into(), before: before.into(), line: None, libreoffice: None }
+        }
+
+        fn read(w: &World, before: bool) -> Result<FieldText, InsertFailure> {
+            w.inserter.read(&ReadOptions { before, target: Some(notepad()), ..ReadOptions::default() })
+        }
+
+        fn shortcuts(w: &World) -> Vec<String> {
+            w.trace().iter().filter_map(|line| line.strip_prefix("shortcut:").map(str::to_string)).collect()
+        }
+
+        #[test]
+        fn reads_the_selection_and_puts_the_clipboard_back() {
+            let w = setup();
+            w.clipboard.set(&[(TEXT, "mine"), (HTML, "<b>mine</b>")]);
+            w.plat().field = Some(field("hey there", "ignored"));
+            let read = read(&w, true).unwrap();
+            assert_eq!(read, FieldText { selection: Some("hey there".into()), before: String::new() });
+            assert_eq!(shortcuts(&w), ["Ctrl+Insert"]);
+            assert_eq!(w.clipboard.items(), data(&[(TEXT, "mine"), (HTML, "<b>mine</b>")]));
+        }
+
+        #[test]
+        fn reads_the_text_before_the_cursor_and_lets_go_of_it() {
+            let w = setup();
+            w.plat().field = Some(field("", "Dear Sarah,\n"));
+            assert_eq!(read(&w, true), Ok(FieldText { selection: None, before: "Dear Sarah,\n".into() }));
+            assert_eq!(shortcuts(&w), ["Ctrl+Insert", "Ctrl+Shift+Home", "Ctrl+Insert", "Right"]);
+            assert_eq!(w.clipboard.items(), data(&[]), "it was empty");
+        }
+
+        #[test]
+        fn an_empty_field_does_not_move_the_cursor() {
+            let w = setup();
+            w.plat().field = Some(field("", ""));
+            assert_eq!(read(&w, true), Ok(FieldText::default()));
+            // At the start already, so the last one has nowhere to go.
+            assert_eq!(shortcuts(&w), ["Ctrl+Insert", "Ctrl+Shift+Home", "Ctrl+Insert", "Left"]);
+        }
+
+        #[test]
+        fn selects_nothing_unless_asked_to() {
+            let w = setup();
+            w.plat().field = Some(field("", "secret plans"));
+            assert_eq!(read(&w, false), Ok(FieldText::default()));
+            assert_eq!(shortcuts(&w), ["Ctrl+Insert"]);
+        }
+
+        #[test]
+        fn a_line_an_editor_copies_by_itself_is_not_a_selection() {
+            let w = setup();
+            w.plat().field = Some(Field { line: Some("line:let x;\n".into()), ..field("", "fn main() {") });
+            assert_eq!(read(&w, true), Ok(FieldText { selection: None, before: "fn main() {".into() }));
+        }
+
+        #[test]
+        fn finds_its_way_back_in_libreoffice_or_says_it_could_not() {
+            let w = setup();
+            w.plat().field = Some(Field { libreoffice: Some(String::new()), ..field("", "Dear Sarah,") });
+            assert_eq!(read(&w, true), Ok(FieldText { selection: None, before: "Dear Sarah,".into() }));
+            let to_end = ["Ctrl+Insert", "Ctrl+Shift+Home", "Ctrl+Insert", "Ctrl+Shift+End", "Ctrl+Insert", "Right"];
+            assert_eq!(shortcuts(&w), to_end);
+
+            w.plat().field = Some(Field { libreoffice: Some("Bye".into()), ..field("", "Dear Sarah,") });
+            assert_eq!(read(&w, true), Err(InsertFailure::Failed), "nothing may be written elsewhere");
+        }
+
+        #[test]
+        fn something_without_text_is_a_selection_too() {
+            // An empty spreadsheet cell: extending from it would select other cells.
+            let w = setup();
+            w.clipboard.set(&[(TEXT, "mine")]);
+            w.plat().field = Some(Field { line: Some(String::new()), ..field("", "other cells") });
+            assert_eq!(read(&w, true), Ok(FieldText { selection: Some(String::new()), before: String::new() }));
+            assert_eq!(shortcuts(&w), ["Ctrl+Insert"]);
+            assert_eq!(w.clipboard.text(), "mine");
+        }
+
+        #[test]
+        fn presses_nothing_where_it_may_not() {
+            let w = setup();
+            w.plat().field = Some(field("x", ""));
+            w.plat().foreground = Some(other().window_id);
+            assert_eq!(read(&w, true), Err(InsertFailure::NoTarget), "the user went elsewhere");
+            w.plat().foreground = Some(notepad().window_id);
+            w.plat().release_during_wait = false;
+            w.plat().held_modifiers.insert("LAlt".into());
+            assert_eq!(read(&w, true), Err(InsertFailure::Failed));
+            w.plat().held_modifiers.clear();
+            w.clip().fail_read = true;
+            assert_eq!(read(&w, true), Err(InsertFailure::Failed), "the clipboard could not be put back");
+            assert_eq!(shortcuts(&w), Vec::<String>::new());
         }
     }
 }

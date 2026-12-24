@@ -191,6 +191,22 @@ impl Clipboard for Win32Clipboard {
             let _ = unsafe { EmptyClipboard() };
         }
     }
+
+    /// Visual Studio marks such a line with a format of its own, VS Code in the
+    /// data its browser keeps for web pages.
+    fn is_unselected_line(&self, text: &str) -> bool {
+        is_one_line(&text.replace("\r\n", "\n"))
+            && self.read().is_ok_and(|snapshot| snapshot.entries.iter().any(marks_unselected_line))
+    }
+}
+
+fn marks_unselected_line(entry: &ClipboardEntry) -> bool {
+    let vs_code: Vec<u8> = "\"isFromEmptySelection\":true".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    match entry.name.as_deref() {
+        Some("MSDEVLineSelect") => true,
+        Some("Chromium Web Custom MIME Data Format") => entry.data.windows(vs_code.len()).any(|part| part == vs_code),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -202,6 +218,19 @@ mod tests {
     fn classifies_handle_formats() {
         assert!(is_handle_format(CF_BITMAP) && is_handle_format(CF_ENHMETAFILE) && is_handle_format(0x0300));
         assert!(!is_handle_format(CF_DIB) && !is_handle_format(CF_UNICODETEXT) && !is_handle_format(0xc000));
+    }
+
+    #[test]
+    fn recognises_a_line_copied_without_a_selection() {
+        let vs_code = |flag: &str| {
+            let json = format!("vscode-editor-data{{\"version\":1,\"isFromEmptySelection\":{flag}}}");
+            let data = [1, 0, 0].into_iter().chain(json.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+            ClipboardEntry::new(0xc001, Some("Chromium Web Custom MIME Data Format".into()), data)
+        };
+        assert!(marks_unselected_line(&vs_code("true")));
+        assert!(!marks_unselected_line(&vs_code("false")));
+        assert!(marks_unselected_line(&ClipboardEntry::new(0xc002, Some("MSDEVLineSelect".into()), vec![0])));
+        assert!(!marks_unselected_line(&ClipboardEntry::text("line\n")));
     }
 
     /// The real clipboard, saved first and put back after. Only a plain-text or

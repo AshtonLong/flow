@@ -23,7 +23,7 @@ pub use hook::EvdevHookBackend;
 pub use hook::Win32HookBackend;
 pub use hook::{HookBackend, InputEvent, InputHook, InputHookDeps, InputSink};
 pub use injected::{INJECT_TAG, shortcut_keys};
-pub use inserter::{InsertOptions, Inserter, InserterOptions};
+pub use inserter::{FieldText, InsertOptions, Inserter, InserterOptions, ReadOptions};
 #[cfg(target_os = "linux")]
 pub use platform::LinuxPlatform;
 #[cfg(windows)]

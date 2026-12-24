@@ -3,7 +3,7 @@
 //!
 //! - Commands arrive on stdin, one per line: `hotkey hold-start`,
 //!   `hotkey hold-end`, `hotkey toggle`, `hotkey cancel`, `hotkey lock`,
-//!   `hotkey paste-last`, `settings [page]`, `quit`, and
+//!   `hotkey paste-last`, `hotkey reflow`, `settings [page]`, `quit`, and
 //!   `ipc {"id":1,"method":"ConfigGet"}`: a settings-window request, answered
 //!   by the same handler the window uses (the Electron suite's
 //!   `settings.evaluate(() => window.flow.…)`).
@@ -16,6 +16,8 @@
 //! - The global key hook is not started and nothing is pasted anywhere, unless
 //!   `FLOW_TEST_REAL_INSERT=1` asks for the real inserter (the test then owns
 //!   the focused window).
+//! - `FLOW_TEST_SELECTION` and `FLOW_TEST_BEFORE` are what Reflow reads from the
+//!   text field, unless `FLOW_TEST_REAL_INSERT=1`.
 //! - `FLOW_FAKE_MIC=<wav>` (read by flow-audio) replaces the microphone.
 
 use std::io::{BufRead, Write};
@@ -36,6 +38,12 @@ pub fn enabled() -> bool {
 /// `FLOW_TEST_REAL_INSERT=1`: insert with the real inserter as well.
 pub fn real_insert() -> bool {
     std::env::var("FLOW_TEST_REAL_INSERT").as_deref() == Ok("1")
+}
+
+/// The text field Reflow finds.
+pub fn field() -> flow_win::FieldText {
+    let text = |name| std::env::var(name).ok().filter(|text| !text.is_empty());
+    flow_win::FieldText { selection: text("FLOW_TEST_SELECTION"), before: text("FLOW_TEST_BEFORE").unwrap_or_default() }
 }
 
 static STDOUT: Mutex<()> = Mutex::new(());
@@ -88,6 +96,8 @@ fn hotkey(name: &str) -> Option<HotkeyEvent> {
         "toggle" => HotkeyEvent::Toggle,
         "cancel" => HotkeyEvent::Cancel,
         "paste-last" => HotkeyEvent::PasteLast,
+        "reflow" => HotkeyEvent::Reflow,
+        "reflow-interrupt" => HotkeyEvent::ReflowInterrupt,
         _ => return None,
     })
 }

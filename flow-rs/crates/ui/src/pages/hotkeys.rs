@@ -18,18 +18,20 @@ pub fn action_info(action: HotkeyAction) -> (&'static str, &'static str) {
         HotkeyAction::Toggle => ("Toggle", "Press once to start recording and again to stop."),
         HotkeyAction::Cancel => ("Cancel", "While recording or transcribing, discards it and types nothing."),
         HotkeyAction::PasteLast => ("Paste last", "Inserts the previous transcript again."),
+        // Has its own page.
+        HotkeyAction::Reflow => ("Reflow", "Completes the text at the cursor, or rewords the highlighted text."),
     }
 }
 
 /// The label of an action by config key (`hold_to_talk` → "Hold to talk").
 fn label_of(key: &str) -> Option<&'static str> {
-    HotkeyAction::ALL.into_iter().find(|a| a.key() == key).map(|a| action_info(a).0)
+    HotkeyAction::ALL.into_iter().chain([HotkeyAction::Reflow]).find(|a| a.key() == key).map(|a| action_info(a).0)
 }
 
 /// What is wrong with an action's binding, if anything: it does not parse, or
-/// another action has the same keys.
-pub fn problem_for(hotkeys: &HotkeysConfig, action: HotkeyAction) -> Option<String> {
-    let conflicts = hotkey_conflicts(hotkeys);
+/// another action has the same keys. `reflow`: whether its keys count.
+pub fn problem_for(hotkeys: &HotkeysConfig, reflow: bool, action: HotkeyAction) -> Option<String> {
+    let conflicts = hotkey_conflicts(hotkeys, reflow);
     let mine: Vec<_> = conflicts.iter().filter(|c| c.action == action.key()).collect();
     if mine.iter().any(|c| c.kind == ConflictKind::Invalid) {
         return Some(format!("“{}” is not a key Flow recognises. Record a new one.", hotkeys.binding(action)));
@@ -59,6 +61,7 @@ impl Page for Hotkeys {
     fn ui(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         let t = tokens(ui.ctx());
         let hotkeys = cx.config.config().hotkeys.clone();
+        let reflow = cx.config.config().reflow.enabled;
         let defaults = HotkeysConfig::default();
 
         page_header(
@@ -75,7 +78,7 @@ impl Page for Hotkeys {
         Group::new("Actions").show(ui, |ui| {
             for action in HotkeyAction::ALL {
                 let (label, description) = action_info(action);
-                let problem = problem_for(&hotkeys, action);
+                let problem = problem_for(&hotkeys, reflow, action);
                 let control = |ui: &mut Ui| {
                     let recorder = HotkeyRecorder::new(("hotkeys", action.key()), hotkeys.binding(action), label)
                         .default_value(defaults.binding(action));
@@ -123,7 +126,7 @@ mod tests {
     fn the_defaults_have_no_problems() {
         let hotkeys = HotkeysConfig::default();
         for action in HotkeyAction::ALL {
-            assert_eq!(problem_for(&hotkeys, action), None);
+            assert_eq!(problem_for(&hotkeys, true, action), None);
         }
     }
 
@@ -134,14 +137,14 @@ mod tests {
             h.cancel = "Win+Ctrl".into();
         });
         assert_eq!(
-            problem_for(&hotkeys, HotkeyAction::HoldToTalk).as_deref(),
+            problem_for(&hotkeys, false, HotkeyAction::HoldToTalk).as_deref(),
             Some("Same keys as Toggle and Cancel. Only one of them can respond, so change one.")
         );
         assert_eq!(
-            problem_for(&hotkeys, HotkeyAction::Cancel).as_deref(),
+            problem_for(&hotkeys, false, HotkeyAction::Cancel).as_deref(),
             Some("Same keys as Hold to talk and Toggle. Only one of them can respond, so change one.")
         );
-        assert_eq!(problem_for(&hotkeys, HotkeyAction::PasteLast), None);
+        assert_eq!(problem_for(&hotkeys, false, HotkeyAction::PasteLast), None);
     }
 
     fn page(hotkeys: serde_json::Value) -> crate::testing::PageHarness {
@@ -204,7 +207,7 @@ mod tests {
     fn flags_a_binding_that_does_not_parse() {
         let hotkeys = with(|h| h.paste_last = "Ctrl+Banana".into());
         assert_eq!(
-            problem_for(&hotkeys, HotkeyAction::PasteLast).as_deref(),
+            problem_for(&hotkeys, false, HotkeyAction::PasteLast).as_deref(),
             Some("“Ctrl+Banana” is not a key Flow recognises. Record a new one.")
         );
     }

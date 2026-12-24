@@ -6,6 +6,7 @@ members = [
   "crates/engine",
   "crates/win",
   "crates/cloud",
+  "crates/agent",
   "crates/store",
   "crates/shell",
   "crates/ui",
@@ -27,6 +28,7 @@ flow-engine = { path = "crates/engine" }
 flow-ui = { path = "crates/ui" }
 flow-win = { path = "crates/win" }
 flow-cloud = { path = "crates/cloud" }
+flow-agent = { path = "crates/agent" }
 flow-store = { path = "crates/store" }
 flow-shell = { path = "crates/shell" }
 

@@ -76,6 +76,14 @@ impl Font {
         })
     }
 
+    /// Whether the font has nearly all of `text`: an emoji missing does no harm.
+    pub fn can_show(&self, text: &str) -> bool {
+        let shown = text.chars().filter(|c| !c.is_whitespace());
+        let (total, missing) = shown
+            .fold((0, 0), |(total, missing), c| (total + 1, missing + usize::from(self.face.glyph_index(c).is_none())));
+        missing * 10 <= total
+    }
+
     /// Pixels per font unit at `size` px.
     pub fn scale(&self, size: f32) -> f32 {
         size / self.units_per_em

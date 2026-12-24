@@ -7,11 +7,11 @@
 //! paste. Anything else that was on the clipboard (an image, copied files) is
 //! replaced by the transcript for good.
 
-use arboard::SetExtLinux;
+use arboard::{GetExtLinux, LinuxClipboardKind, SetExtLinux};
 use parking_lot::Mutex;
 use x11rb::protocol::xproto::ConnectionExt;
 
-use super::{Clipboard, ClipboardEntry, ClipboardError, ClipboardSnapshot, FIRST_REGISTERED_FORMAT};
+use super::{Clipboard, ClipboardEntry, ClipboardError, ClipboardSnapshot, FIRST_REGISTERED_FORMAT, is_one_line};
 
 const HTML_FORMAT: &str = "text/html";
 
@@ -115,6 +115,13 @@ impl Clipboard for LinuxClipboard {
 
     fn clear(&self) {
         let _ = with_clipboard(arboard::Clipboard::clear);
+    }
+
+    /// Selected text is also in the primary selection; such a line is not.
+    fn is_unselected_line(&self, text: &str) -> bool {
+        let primary =
+            || with_clipboard(|clipboard| if_available(clipboard.get().clipboard(LinuxClipboardKind::Primary).text()));
+        is_one_line(text) && !primary().is_ok_and(|selected| selected.as_deref() == Some(text))
     }
 }
 

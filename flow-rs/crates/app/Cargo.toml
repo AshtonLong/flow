@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 flow-core = { workspace = true }
+flow-agent = { workspace = true }
 flow-audio = { workspace = true }
 flow-engine = { workspace = true }
 flow-ui = { workspace = true }
@@ -75,6 +76,7 @@ features = [
 ]
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 
 [build-dependencies]

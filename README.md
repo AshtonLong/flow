@@ -77,8 +77,33 @@ Flow stops listening for hotkeys and cancels pending input when logind or the de
 | Toggle          | `Ctrl+Win+Space`      | Press once to start, again to stop         |
 | Cancel          | `Esc` while recording | Discards the recording, types nothing      |
 | Paste last      | `Alt+Shift+V`         | Re-inserts the previous transcript         |
+| Reflow          | `Alt+Win`             | Off by default; see [Reflow](#reflow)      |
 
 A binding can be a key, a combination, a lone modifier (for example `RCtrl`) or a mouse button (`Mouse3` to `Mouse5`).
+
+## Reflow
+
+Reflow writes with the coding agent you already have. It is off until you turn it on under **Reflow** in the settings.
+
+- Press `Alt+Win` (`Alt+Super` on Linux) and it continues what you are writing. With text highlighted, it rewords that instead.
+- The suggestion shows in the overlay, in blue. Press the shortcut again to insert it. `Esc`, or typing on, dismisses it.
+- With **Say what you want** on, the first press also records. Say what to write or how to change the text, then press again: your speech model transcribes it, and the agent follows it.
+
+| Agent                | Uses                                                                       |
+| -------------------- | -------------------------------------------------------------------------- |
+| Codex                | Your ChatGPT plan                                                          |
+| Claude Code          | Your Claude plan                                                           |
+| OpenCode             | Any provider you connected to it                                           |
+| Antigravity (`agy`)  | Your Google account                                                        |
+| Local model          | Ollama, LM Studio or any server with the OpenAI chat completions API       |
+
+Except for the local model, install the agent's command-line program and sign in to it first. Flow runs that program and never sees your login. Each request counts towards your plan's limits, and the provider's terms apply.
+
+**How it reads your text.** Flow presses the keys you would: `Ctrl+Insert` to copy what is highlighted, and with nothing highlighted `Ctrl+Shift+Home` first, to copy what is before the cursor. Your clipboard is put back afterwards.
+
+- A clipboard manager may keep a copy of what was read.
+- In LibreOffice Writer, completion works only with the cursor at the end of the document. Elsewhere it reports that it could not read the text and leaves the cursor at the end. Rewording works anywhere.
+- With `insert.paste_shortcut = "Ctrl+Shift+V"`, the setting for terminals, only highlighted text is read.
 
 ## Models
 
@@ -143,7 +168,8 @@ Local rules (dictionary, snippets, spoken formatting, filler removal) always run
 - With a cloud model, audio goes directly to the provider you chose. The overlay shows a cloud icon whenever that happens.
 - API keys are encrypted (with Windows DPAPI, or a key in the desktop keyring on Linux) and never written to the config file or logs.
 - Transcript history is off by default and stored locally when on.
-- The only outbound traffic is model downloads, the catalog refresh, update checks and calls to providers you have configured.
+- Reflow is off by default. When on, each press of its shortcut sends the highlighted text, or up to 6,000 characters before the cursor, to the agent you chose. With a model on your own machine it stays there. The agent runs in an empty folder with its tools turned off. OpenCode keeps each request as an archived session in its own data.
+- The only outbound traffic is model downloads, the catalog refresh, update checks, calls to providers you have configured and, if you use it, the Reflow agent.
 
 ## Configuration
 

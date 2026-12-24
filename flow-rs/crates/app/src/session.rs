@@ -35,7 +35,7 @@ pub const MIN_RECORDING_MS: f64 = 300.0;
 /// How long to wait for the capture to flush its last audio chunk.
 const FLUSH_TIMEOUT_MS: u64 = 300;
 
-fn flash_ms(phase: OverlayPhase) -> u64 {
+pub fn flash_ms(phase: OverlayPhase) -> u64 {
     match phase {
         OverlayPhase::Notice => 2600,
         OverlayPhase::Error => 4200,
@@ -241,7 +241,6 @@ impl DictationSession {
         self.me.upgrade().expect("session is alive while its methods run")
     }
 
-    #[cfg(test)]
     pub fn state(&self) -> SessionState {
         self.state.lock().state()
     }
@@ -321,6 +320,8 @@ impl DictationSession {
                 let me = self.arc();
                 self.rt.spawn(async move { me.paste_last().await });
             }
+            // Reflow's own; see `reflow.rs`.
+            HotkeyEvent::Reflow | HotkeyEvent::ReflowInterrupt => {}
         }
     }
 
@@ -561,37 +562,51 @@ impl DictationSession {
         }
     }
 
-    async fn process(&self, audio: Arc<Vec<f32>>, config: Arc<Config>, cancel: CancellationToken) -> Outcome {
+    /// The words in a recording, or `None` when there are none.
+    async fn recognise(
+        &self,
+        audio: Arc<Vec<f32>>,
+        config: Arc<Config>,
+        cancel: CancellationToken,
+    ) -> Result<Option<RouteResult>, TranscribeFailure> {
         let speech = self.trim(audio).await;
-        if cancel.is_cancelled() {
-            return Outcome::Cancelled;
-        }
         // No speech: nothing is sent or typed. This also prevents phantom text on silence.
-        let Some(speech) = speech.filter(|s| s.len() as f64 >= SAMPLE_RATE as f64 * 0.1) else {
-            return Outcome::Empty;
-        };
-        let opts = TranscribeOpts {
-            language: config.general.language.clone(),
-            hints: dictionary_hints(&config),
-            cancel: cancel.clone(),
-        };
-        let route = match self.deps.router.transcribe(Arc::new(speech), config.clone(), opts).await {
-            Ok(route) => route,
+        let speech = speech.filter(|s| s.len() as f64 >= SAMPLE_RATE as f64 * 0.1);
+        let Some(speech) = speech.filter(|_| !cancel.is_cancelled()) else { return Ok(None) };
+        let opts =
+            TranscribeOpts { language: config.general.language.clone(), hints: dictionary_hints(&config), cancel };
+        let route = self.deps.router.transcribe(Arc::new(speech), config, opts).await?;
+        Ok(Some(route).filter(|route| !route.transcript.text.trim().is_empty()))
+    }
+
+    /// What was said, with the cleanup rules but not the language model: Reflow's
+    /// agent reads it, nobody else.
+    pub async fn instruction(
+        &self,
+        audio: Vec<f32>,
+        config: Arc<Config>,
+        cancel: CancellationToken,
+    ) -> Result<Option<String>, TranscribeFailure> {
+        if samples_ms(audio.len()) < MIN_RECORDING_MS {
+            return Ok(None);
+        }
+        let route = self.recognise(Arc::new(audio), config.clone(), cancel).await?;
+        let text = route.map(|route| apply_rules(&route.transcript.text, &config, &RulesContext::default()));
+        Ok(text.map(|text| text.trim().to_string()).filter(|text| !text.is_empty()))
+    }
+
+    async fn process(&self, audio: Arc<Vec<f32>>, config: Arc<Config>, cancel: CancellationToken) -> Outcome {
+        let route = match self.recognise(audio, config.clone(), cancel.clone()).await {
+            _ if cancel.is_cancelled() => return Outcome::Cancelled,
+            Ok(Some(route)) => route,
+            Ok(None) => return Outcome::Empty,
+            Err(failure) if failure.aborted => return Outcome::Cancelled,
             Err(failure) => {
-                if failure.aborted || cancel.is_cancelled() {
-                    return Outcome::Cancelled;
-                }
                 log::error!(target: "session", "transcription failed: {} {}", failure.code, failure.message);
                 return Outcome::Error(failure.user_message);
             }
         };
-        if cancel.is_cancelled() {
-            return Outcome::Cancelled;
-        }
         let raw_text = route.transcript.text.clone();
-        if raw_text.trim().is_empty() {
-            return Outcome::Empty;
-        }
         let text = self.clean_up(&raw_text, config, Some(cancel.clone())).await;
         if cancel.is_cancelled() {
             return Outcome::Cancelled;
@@ -847,8 +862,8 @@ impl DictationSession {
                 phase: OverlayPhase::Listening,
                 cloud: self.deps.router.is_cloud(&rec.config.model.active),
                 locked: rec.mode == Mode::Locked,
-                message: None,
                 queued,
+                ..Default::default()
             });
             return;
         }

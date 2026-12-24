@@ -240,9 +240,13 @@ where
 
 /// [`find_conflicts`] over the configured bindings, keyed by config name
 /// (`hold_to_talk`, `toggle`, `cancel`, `paste_last`), as the Hotkeys page checks them.
-pub fn hotkey_conflicts(hotkeys: &HotkeysConfig) -> Vec<BindingConflict> {
-    let bindings: Vec<(&str, &str)> =
-        HotkeyAction::ALL.iter().map(|action| (action.key(), hotkeys.binding(*action))).collect();
+/// Reflow's binding counts only while Reflow is on.
+pub fn hotkey_conflicts(hotkeys: &HotkeysConfig, reflow: bool) -> Vec<BindingConflict> {
+    let bindings: Vec<(&str, &str)> = HotkeyAction::ALL
+        .into_iter()
+        .chain(reflow.then_some(HotkeyAction::Reflow))
+        .map(|action| (action.key(), hotkeys.binding(action)))
+        .collect();
     find_conflicts(&bindings)
 }
 
@@ -392,17 +396,20 @@ mod tests {
 
         #[test]
         fn checks_the_configured_bindings_by_config_name() {
-            assert_eq!(hotkey_conflicts(&HotkeysConfig::default()), vec![]);
+            assert_eq!(hotkey_conflicts(&HotkeysConfig::default(), true), vec![]);
             let hotkeys =
                 HotkeysConfig { toggle: "win+ctrl".into(), cancel: "Nope".into(), ..HotkeysConfig::default() };
             assert_eq!(
-                hotkey_conflicts(&hotkeys),
+                hotkey_conflicts(&hotkeys, true),
                 vec![
                     conflict("cancel", "cancel", ConflictKind::Invalid),
                     conflict("hold_to_talk", "toggle", ConflictKind::Same),
                     conflict("toggle", "hold_to_talk", ConflictKind::Same),
                 ]
             );
+            let hotkeys = HotkeysConfig { reflow: "Ctrl+Win".into(), ..HotkeysConfig::default() };
+            assert_eq!(hotkey_conflicts(&hotkeys, true).len(), 2);
+            assert_eq!(hotkey_conflicts(&hotkeys, false), vec![], "Reflow's binding does nothing while it is off");
         }
 
         #[test]

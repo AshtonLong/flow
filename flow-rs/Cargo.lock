@@ -1498,6 +1498,7 @@ dependencies = [
  "chrono",
  "crossbeam-channel",
  "embed-resource",
+ "flow-agent",
  "flow-audio",
  "flow-cloud",
  "flow-core",
@@ -1525,6 +1526,20 @@ dependencies = [
  "url",
  "windows",
  "zbus",
+]
+
+[[package]]
+name = "flow-agent"
+version = "0.3.0"
+dependencies = [
+ "flow-core",
+ "log",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "url",
 ]
 
 [[package]]

@@ -41,6 +41,7 @@ The settings window reads and writes this same file, so anything the window can 
 | `toggle`          | binding | `"Ctrl+Win+Space"` | Press once to start recording, again to stop.                                    |
 | `cancel`          | binding | `"Esc"`            | Discards the current recording or transcription. Only active during a dictation. |
 | `paste_last`      | binding | `"Alt+Shift+V"`    | Inserts the previous transcript again.                                           |
+| `reflow`          | binding | `"Alt+Win"`        | Asks for a suggestion, then inserts it. Only active with [`[reflow]`](#reflow) on. |
 | `double_tap_lock` | boolean | `true`             | Double-tapping the hold-to-talk binding keeps recording until the next tap.      |
 
 A binding is one or more tokens joined with `+`. Case does not matter.
@@ -121,6 +122,27 @@ Local rules run on every dictation and need no network. The language-model pass 
 | `llm_model`          | cleanup model id      | `"groq/openai/gpt-oss-20b"` | Model for the rewrite: a cleanup model from the catalog, or `ollama/<model>` or `lmstudio/<model>` for a local endpoint. |
 | `llm_prompt`         | prompt name           | `"clean"`                   | Which prompt to use. See [`[prompts.<name>]`](#promptsname).                                                             |
 | `llm_timeout_ms`     | integer, 500 to 30000 | `3000`                      | Give up on the rewrite after this long and insert the locally cleaned text instead.                                      |
+
+## `[reflow]`
+
+Continues or rewords the text you are writing with a coding agent. See [Reflow](../README.md#reflow).
+
+| Key                  | Type                                                                     | Default                       | Meaning                                                                                                       |
+| -------------------- | ------------------------------------------------------------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `enabled`            | boolean                                                                  | `false`                       | Turn Reflow and its shortcut, `hotkeys.reflow`, on.                                                           |
+| `voice`              | boolean                                                                  | `false`                       | Record after the first press, and give the agent what you said as its instruction.                            |
+| `agent`              | `"codex"` \| `"claude"` \| `"antigravity"` \| `"opencode"` \| `"local"` | `"codex"`                     | What writes the text.                                                                                         |
+| `model`              | string                                                                   | `""`                          | The agent's name for a model. Empty uses its default; for Claude Code that is Haiku, for `local` the first one the server lists. |
+| `command`            | string                                                                   | `""`                          | Path to the agent's program. Empty looks for it on the `PATH` and in the usual install folders.               |
+| `local_url`          | URL                                                                      | `"http://localhost:11434/v1"` | Server for `agent = "local"`, with the OpenAI chat completions API. The default is Ollama's.                  |
+| `read_before_cursor` | boolean                                                                  | `true`                        | With nothing highlighted, select and copy the text before the cursor. `false` only reads highlighted text.    |
+
+```toml
+[reflow]
+enabled = true
+agent = "claude"
+voice = true
+```
 
 ## `[prompts.<name>]`
 
@@ -225,7 +247,7 @@ A profile changes settings while a particular app has focus. The first profile i
 | `enabled`                                                   | boolean         | `true`   | `false` turns dictation off while the app has focus.                                                                              |
 | `audio`, `model`, `cleanup`, `insert`, `overlay`, `history` | table           | none     | Overrides for the section of the same name, using the same keys.                                                                  |
 
-A profile matches when any entry of `match_process` or of `match_title` matches. `[general]`, `[hotkeys]` and `[providers]` cannot be overridden. An override with an unknown key is ignored, and one with an invalid value keeps your normal setting.
+A profile matches when any entry of `match_process` or of `match_title` matches. `[general]`, `[hotkeys]`, `[providers]` and `[reflow]` cannot be overridden. An override with an unknown key is ignored, and one with an invalid value keeps your normal setting.
 
 ```toml
 [[profiles]]
@@ -261,6 +283,7 @@ hold_to_talk = "Ctrl+Win"
 toggle = "Ctrl+Win+Space"
 cancel = "Esc"
 paste_last = "Alt+Shift+V"
+reflow = "Alt+Win"
 double_tap_lock = true
 
 [audio]
@@ -286,6 +309,15 @@ llm_enabled = false
 llm_model = "groq/openai/gpt-oss-20b"
 llm_prompt = "clean"
 llm_timeout_ms = 3000
+
+[reflow]
+enabled = false
+voice = false
+agent = "codex"
+model = ""
+command = ""
+local_url = "http://localhost:11434/v1"
+read_before_cursor = true
 
 [insert]
 method = "paste"
