@@ -296,7 +296,7 @@ impl Default for ReflowConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            voice: false,
+            voice: true,
             agent: ReflowAgent::Codex,
             model: String::new(),
             command: String::new(),

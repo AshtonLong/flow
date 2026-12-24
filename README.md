@@ -85,9 +85,11 @@ A binding can be a key, a combination, a lone modifier (for example `RCtrl`) or 
 
 Reflow writes with the coding agent you already have. It is off until you turn it on under **Reflow** in the settings.
 
-- Press `Alt+Win` (`Alt+Super` on Linux) and it continues what you are writing. With text highlighted, it rewords that instead.
-- The suggestion shows in the overlay, in blue. Press the shortcut again to insert it. `Esc`, or typing on, dismisses it.
-- With **Say what you want** on, the first press also records. Say what to write or how to change the text, then press again: your speech model transcribes it, and the agent follows it.
+1. Press `Alt+Win` (`Alt+Super` on Linux) and say what to write. With text highlighted, say how to change it.
+2. Press it again. Your speech model transcribes what you said, and the agent follows it. If you said nothing, the agent continues what you are writing, or rewords the highlighted text.
+3. The suggestion shows in the overlay, in blue. Press the shortcut once more to insert it. `Esc`, or typing on, dismisses it.
+
+Turn **Say what you want** off to skip the recording: the first press then asks the agent right away, and the second inserts.
 
 | Agent                | Uses                                                                       |
 | -------------------- | -------------------------------------------------------------------------- |

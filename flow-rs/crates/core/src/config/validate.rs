@@ -185,7 +185,7 @@ fn config_schema() -> &'static Schema {
         ]);
         let reflow = section(vec![
             ("enabled", default(Schema::Boolean, false)),
-            ("voice", default(Schema::Boolean, false)),
+            ("voice", default(Schema::Boolean, true)),
             ("agent", default(Schema::Enum(&["codex", "claude", "antigravity", "opencode", "local"]), "codex")),
             ("model", default(string(), "")),
             ("command", default(string(), "")),

@@ -130,7 +130,7 @@ Continues or rewords the text you are writing with a coding agent. See [Reflow](
 | Key                  | Type                                                                     | Default                       | Meaning                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `enabled`            | boolean                                                                  | `false`                       | Turn Reflow and its shortcut, `hotkeys.reflow`, on.                                                           |
-| `voice`              | boolean                                                                  | `false`                       | Record after the first press, and give the agent what you said as its instruction.                            |
+| `voice`              | boolean                                                                  | `true`                        | Record after the first press, and give the agent what you said as its instruction. `false` asks it right away. |
 | `agent`              | `"codex"` \| `"claude"` \| `"antigravity"` \| `"opencode"` \| `"local"` | `"codex"`                     | What writes the text.                                                                                         |
 | `model`              | string                                                                   | `""`                          | The agent's name for a model. Empty uses its default; for Claude Code that is Haiku, for `local` the first one the server lists. |
 | `command`            | string                                                                   | `""`                          | Path to the agent's program. Empty looks for it on the `PATH` and in the usual install folders.               |
@@ -141,7 +141,7 @@ Continues or rewords the text you are writing with a coding agent. See [Reflow](
 [reflow]
 enabled = true
 agent = "claude"
-voice = true
+voice = false
 ```
 
 ## `[prompts.<name>]`
@@ -312,7 +312,7 @@ llm_timeout_ms = 3000
 
 [reflow]
 enabled = false
-voice = false
+voice = true
 agent = "codex"
 model = ""
 command = ""

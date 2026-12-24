@@ -153,10 +153,17 @@ impl Page for Reflow {
         self.check(cx, &reflow);
 
         let keys = display_tokens(&hotkeys.reflow).join("+");
-        let lead = format!(
-            "Press {keys} and your coding agent finishes what you are writing, or rewords what you have highlighted. \
-             Press it again to put the text in."
-        );
+        let lead = if reflow.voice {
+            format!(
+                "Press {keys}, say what you want and press it again: your coding agent writes it, or changes what you \
+                 have highlighted. One more press puts the text in."
+            )
+        } else {
+            format!(
+                "Press {keys} and your coding agent finishes what you are writing, or rewords what you have \
+                 highlighted. Press it again to put the text in."
+            )
+        };
         page_header(ui, "Reflow", Some(&lead));
         hook_notice(ui, cx);
 
@@ -205,8 +212,8 @@ impl Page for Reflow {
 
             SettingRow::new(
                 "Say what you want",
-                "The first press also listens: say what to write, or how to change the text, then press again. \
-                 Flow's speech model writes it down for the agent.",
+                "The first press listens: say what to write, or how to change the text, then press again. Say nothing \
+                 and the agent finishes or rewords the text by itself.",
             )
             .show(ui, |ui| {
                 if let Some(v) = Toggle::new(reflow.voice).color(t.cloud).show(ui).changed {
@@ -270,6 +277,7 @@ mod tests {
     fn is_off_until_turned_on_and_runs_nothing_before() {
         let mut p = page(json!({}));
         assert!(!p.config().reflow.enabled);
+        assert!(p.config().reflow.voice, "listens once it is on");
         assert_eq!(checks(&p), []);
         let off = p.h.text_rects("Off")[0];
         p.click(egui::pos2(off.right() + 12.0 + 21.0, off.center().y));

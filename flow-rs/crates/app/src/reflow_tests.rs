@@ -46,6 +46,7 @@ fn ready<T: Send + 'static>(value: T) -> BoxFuture<T> {
 fn setup() -> (Arc<World>, Arc<Reflow>) {
     let world = Arc::new(World::default());
     world.config.lock().reflow.enabled = true;
+    world.config.lock().reflow.voice = false;
     *world.field.lock() = Some(Ok(FieldText { selection: None, before: "I had a look and".into() }));
     *world.answer.lock() = Some(Ok(Some(" it is fine.".into())));
     let w = || world.clone();
