@@ -1,4 +1,5 @@
-//! Runs a coding agent's command-line app once, without tools, and reads its answer.
+//! Runs a coding agent's command-line app once, without tools other than web
+//! search if the user allows it, and reads its answer.
 //!
 //! Each runs in a new empty folder, so no project's instructions are picked up,
 //! with everything it could act through switched off: the text it is given may
@@ -15,7 +16,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
-use crate::prompt::SYSTEM;
+use crate::prompt::system;
 use crate::{AgentError, ErrorKind, find};
 
 /// The default when the user picked no model: an agent's own default is chosen for
@@ -28,8 +29,20 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// OpenCode's agent of ours: no tools at all.
 const OPENCODE_AGENT: &str = "flow-reflow";
 
+/// Whether the agent may search the web.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Search {
+    Off,
+    On,
+    /// With any of the providers OpenCode offers, as nobody picked one in it yet.
+    AnyProvider,
+}
+
+/// What OpenCode says when it wanted to ask which search provider to use.
+const OPENCODE_ASKED: &str = "cannot answer: Web Search";
+
 /// Codex's tools and the instructions that come with them, off.
-const CODEX_OFF: [&str; 12] = [
+const CODEX_OFF: [&str; 11] = [
     "features.shell_tool=false",
     "features.unified_exec=false",
     "features.apps=false",
@@ -37,7 +50,6 @@ const CODEX_OFF: [&str; 12] = [
     "features.multi_agent=false",
     "features.goals=false",
     "tools.view_image=false",
-    "web_search=\"disabled\"",
     "include_permissions_instructions=false",
     "include_environment_context=false",
     "include_apps_instructions=false",
@@ -57,7 +69,9 @@ fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| arg.to_string()).collect()
 }
 
-fn invocation(agent: ReflowAgent, model: &str, prompt: &str, folder: &Path) -> Invocation {
+fn invocation(agent: ReflowAgent, model: &str, prompt: &str, search: Search, folder: &Path) -> Invocation {
+    let may_search = search != Search::Off;
+    let system = system(may_search);
     let mut run = Invocation { stdin: prompt.into(), ..Invocation::default() };
     let model_flag = |args: &mut Vec<String>, flag: &str, model: &str| {
         if !model.is_empty() {
@@ -80,19 +94,22 @@ fn invocation(agent: ReflowAgent, model: &str, prompt: &str, folder: &Path) -> I
                 "model_reasoning_effort=\"low\"",
             ]);
             run.args.extend(CODEX_OFF.iter().flat_map(|setting| ["-c".to_string(), setting.to_string()]));
+            let search = if may_search { "live" } else { "disabled" };
+            run.args.extend(["-c".into(), format!("web_search=\"{search}\"")]);
             // JSON strings are valid TOML strings.
-            let system = json!(folder.join(SYSTEM_FILE).to_string_lossy());
-            run.args.extend(["-c".into(), format!("model_instructions_file={system}")]);
+            let file = json!(folder.join(SYSTEM_FILE).to_string_lossy());
+            run.args.extend(["-c".into(), format!("model_instructions_file={file}")]);
             model_flag(&mut run.args, "--model", model);
             run.args.push("-".into());
         }
         ReflowAgent::Claude => {
+            let tools = if may_search { "WebSearch" } else { "" };
             run.args = strings(&[
                 "-p",
                 "--output-format",
                 "json",
                 "--tools",
-                "",
+                tools,
                 "--strict-mcp-config",
                 "--setting-sources",
                 "",
@@ -101,8 +118,11 @@ fn invocation(agent: ReflowAgent, model: &str, prompt: &str, folder: &Path) -> I
                 "--effort",
                 "low",
                 "--system-prompt",
-                SYSTEM,
+                &system,
             ]);
+            if may_search {
+                run.args.extend(strings(&["--allowedTools", tools]));
+            }
             model_flag(&mut run.args, "--model", if model.is_empty() { CLAUDE_MODEL } else { model });
         }
         ReflowAgent::Antigravity => {
@@ -112,7 +132,7 @@ fn invocation(agent: ReflowAgent, model: &str, prompt: &str, folder: &Path) -> I
             run.args = strings(&["--output-format", "json", "--sandbox", "--disable-slash-commands", "--settings"]);
             run.args.push(settings.to_string());
             model_flag(&mut run.args, "--model", model);
-            run.args.extend(["-p".into(), format!("{SYSTEM}\n\n{prompt}")]);
+            run.args.extend(["-p".into(), format!("{system}\n\n{prompt}")]);
             run.stdin = String::new();
         }
         ReflowAgent::Opencode => {
@@ -129,16 +149,23 @@ fn invocation(agent: ReflowAgent, model: &str, prompt: &str, folder: &Path) -> I
             ]);
             model_flag(&mut run.args, "--model", model);
             // Added to the user's own configuration, which holds their providers.
-            let config = json!({
+            let mut config = json!({
                 "share": "disabled",
                 "agent": { OPENCODE_AGENT: {
                     "mode": "primary",
                     "description": "Writes text for Flow",
-                    "prompt": SYSTEM,
+                    "prompt": system,
                     "permission": { "*": "deny" },
                     "tools": { "*": false },
                 } },
             });
+            if may_search {
+                config["agent"][OPENCODE_AGENT]["permission"]["websearch"] = json!("allow");
+                config["agent"][OPENCODE_AGENT]["tools"]["websearch"] = json!(true);
+            }
+            if search == Search::AnyProvider {
+                config["websearch"] = json!({ "provider": "random" });
+            }
             run.env.push(("OPENCODE_CONFIG_CONTENT", config.to_string()));
         }
         ReflowAgent::Local => {}
@@ -146,7 +173,7 @@ fn invocation(agent: ReflowAgent, model: &str, prompt: &str, folder: &Path) -> I
     run
 }
 
-/// Holds [`SYSTEM`] for agents that take it as a file.
+/// Holds [`system`] for agents that take it as a file.
 const SYSTEM_FILE: &str = "instructions.md";
 
 fn command(executable: &Path, folder: &Path) -> Command {
@@ -263,6 +290,7 @@ pub(crate) async fn ask(
     executable: &Path,
     model: &str,
     prompt: &str,
+    search: Search,
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<String, AgentError> {
@@ -273,14 +301,21 @@ pub(crate) async fn ask(
         return Err(signed_out(agent));
     }
     let folder = folder()?;
-    tokio::fs::write(folder.path().join(SYSTEM_FILE), SYSTEM)
+    tokio::fs::write(folder.path().join(SYSTEM_FILE), system(search != Search::Off))
         .await
         .map_err(|err| AgentError::failed(format!("Can't write to the temporary folder: {err}")))?;
-    let run = invocation(agent, model, prompt, folder.path());
-    let child = spawn(command(executable, folder.path()).args(&run.args).envs(run.env), agent)?;
-    let output = finish(child, run.stdin, timeout, cancel).await?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let reply = read_output(agent, &stdout, output.status.success());
+    let run_with = async |search| {
+        let run = invocation(agent, model, prompt, search, folder.path());
+        let child = spawn(command(executable, folder.path()).args(&run.args).envs(run.env), agent)?;
+        let output = finish(child, run.stdin, timeout, cancel).await?;
+        let reply = read_output(agent, &String::from_utf8_lossy(&output.stdout), output.status.success());
+        Ok((output, reply))
+    };
+    let (mut output, mut reply) = run_with(search).await?;
+    if search == Search::On && reply.as_ref().is_err_and(|err| err.to_string().contains(OPENCODE_ASKED)) {
+        // Turning search on in Flow is the "allow" it asked for. A choice made in OpenCode is left alone.
+        (output, reply) = run_with(Search::AnyProvider).await?;
+    }
     if let Err(err) = &reply {
         let stderr = String::from_utf8_lossy(&output.stderr);
         log::warn!(target: "reflow", "{} ({}): {err}; {}", agent.as_str(), output.status, last_line(&stderr));
@@ -413,7 +448,11 @@ mod tests {
     use super::*;
 
     fn run(agent: ReflowAgent, model: &str) -> Invocation {
-        invocation(agent, model, "PROMPT", Path::new("/tmp/x"))
+        invocation(agent, model, "PROMPT", Search::Off, Path::new("/tmp/x"))
+    }
+
+    fn opencode_config(run: &Invocation) -> Value {
+        serde_json::from_str(&run.env[0].1).unwrap()
     }
 
     fn has(run: &Invocation, args: &[&str]) -> bool {
@@ -426,7 +465,7 @@ mod tests {
         assert!(has(&codex, &["--sandbox", "read-only"]) && has(&codex, &["-c", "features.shell_tool=false"]));
         assert!(has(&run(ReflowAgent::Claude, ""), &["--tools", ""]));
         let opencode = run(ReflowAgent::Opencode, "");
-        let config: Value = serde_json::from_str(&opencode.env[0].1).unwrap();
+        let config = opencode_config(&opencode);
         assert_eq!(config["agent"][OPENCODE_AGENT]["tools"]["*"], false);
         assert_eq!(config["agent"][OPENCODE_AGENT]["permission"]["*"], "deny");
         let agy = run(ReflowAgent::Antigravity, "");
@@ -434,6 +473,22 @@ mod tests {
         let settings: Value = serde_json::from_str(&agy.args[at + 1]).unwrap();
         assert!(settings["permissions"]["deny"].as_array().unwrap().contains(&json!("command(*)")));
         assert!(agy.args.iter().all(|arg| arg != "--dangerously-skip-permissions"));
+    }
+
+    #[test]
+    fn web_search_is_the_only_tool_that_can_be_allowed() {
+        let on = |agent| invocation(agent, "", "PROMPT", Search::On, Path::new("/tmp/x"));
+        let codex = on(ReflowAgent::Codex);
+        assert!(has(&codex, &["-c", "web_search=\"live\""]) && has(&codex, &["-c", "features.shell_tool=false"]));
+        assert!(has(&run(ReflowAgent::Codex, ""), &["-c", "web_search=\"disabled\""]));
+        assert!(has(&on(ReflowAgent::Claude), &["--tools", "WebSearch"]));
+        assert!(has(&on(ReflowAgent::Claude), &["--allowedTools", "WebSearch"]));
+        let config = opencode_config(&on(ReflowAgent::Opencode));
+        assert_eq!(config["agent"][OPENCODE_AGENT]["permission"], json!({ "*": "deny", "websearch": "allow" }));
+        assert_eq!(config["agent"][OPENCODE_AGENT]["tools"], json!({ "*": false, "websearch": true }));
+        assert!(config.get("websearch").is_none(), "the user's own provider");
+        let prompt = |run: &Invocation| run.args.iter().any(|arg| arg.contains("You can search the web"));
+        assert!(prompt(&on(ReflowAgent::Claude)) && !prompt(&run(ReflowAgent::Claude, "")));
     }
 
     #[test]
@@ -517,7 +572,7 @@ mod tests {
         }
 
         async fn asked(path: &Path, agent: ReflowAgent, cancel: &CancellationToken) -> Result<String, AgentError> {
-            ask(agent, path, "", "PROMPT", Duration::from_secs(20), cancel).await
+            ask(agent, path, "", "PROMPT", Search::On, Duration::from_secs(20), cancel).await
         }
 
         #[tokio::test]
@@ -526,6 +581,17 @@ mod tests {
             let body = "[ \"$1\" = login ] && exit 0\necho \"$(ls) $(cat)\"\n";
             let reply = asked(&script(dir.path(), body), ReflowAgent::Codex, &CancellationToken::new()).await;
             assert_eq!(reply.unwrap(), "instructions.md PROMPT\n");
+        }
+
+        #[tokio::test]
+        async fn searches_with_any_provider_when_opencode_has_none_yet() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = r#"case "$OPENCODE_CONFIG_CONTENT" in
+                *'"provider":"random"'*) echo '{"type":"text","part":{"text":"found"}}';;
+                *) echo '{"type":"error","error":{"message":"Cancelled a request for input this run cannot answer: Web Search"}}'; exit 1;;
+                esac"#;
+            let reply = asked(&script(dir.path(), body), ReflowAgent::Opencode, &CancellationToken::new()).await;
+            assert_eq!(reply.unwrap(), "found");
         }
 
         #[tokio::test]

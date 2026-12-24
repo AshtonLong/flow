@@ -103,6 +103,8 @@ Turn **Say what you want** off to skip the recording: one press asks for a sugge
 
 Except for the local model, install the agent's command-line program and sign in to it first. Flow runs that program and never sees your login. Each request counts towards your plan's limits, and the provider's terms apply.
 
+**Web search.** Turn on **Web search** in the Reflow settings to let the agent look things up when it needs to, or when you say something like "fact check this". It is off by default and adds a few seconds when used. It works with Codex, Claude Code and OpenCode, which can be allowed to search and nothing else. OpenCode uses the search provider picked in it, or any of its free ones if you have not picked one.
+
 **How it reads your text.** Flow presses the keys you would: `Ctrl+Insert` to copy what is highlighted, and with nothing highlighted `Ctrl+Shift+Home` first, to copy what is before the cursor. Your clipboard is put back afterwards.
 
 - A clipboard manager may keep a copy of what was read.
@@ -172,7 +174,7 @@ Local rules (dictionary, snippets, spoken formatting, filler removal) always run
 - With a cloud model, audio goes directly to the provider you chose. The overlay shows a cloud icon whenever that happens.
 - API keys are encrypted (with Windows DPAPI, or a key in the desktop keyring on Linux) and never written to the config file or logs.
 - Transcript history is off by default and stored locally when on.
-- Reflow is off by default. When on, each press of its shortcut sends the highlighted text, or up to 6,000 characters before the cursor, to the agent you chose. With a model on your own machine it stays there. The agent runs in an empty folder with its tools turned off. OpenCode keeps each request as an archived session in its own data.
+- Reflow is off by default. When on, each press of its shortcut sends the highlighted text, or up to 6,000 characters before the cursor, to the agent you chose. With a model on your own machine it stays there. The agent runs in an empty folder with its tools turned off. With web search on, it may also send searches, which can include words from your text, to its search service. OpenCode keeps each request as an archived session in its own data.
 - The only outbound traffic is model downloads, the catalog refresh, update checks, calls to providers you have configured and, if you use it, the Reflow agent.
 
 ## Configuration

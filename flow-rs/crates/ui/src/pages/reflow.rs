@@ -59,7 +59,13 @@ impl Reflow {
     /// Asks the main process about the agent, again whenever its settings change.
     fn check(&mut self, cx: &Cx<'_>, reflow: &ReflowConfig) {
         // Which model is picked says nothing about the agent.
-        let wanted = ReflowConfig { model: String::new(), voice: false, read_before_cursor: false, ..reflow.clone() };
+        let wanted = ReflowConfig {
+            model: String::new(),
+            voice: false,
+            web_search: false,
+            read_before_cursor: false,
+            ..reflow.clone()
+        };
         if reflow.enabled && self.checked.as_ref() != Some(&wanted) {
             self.status = ReflowStatus::default();
             self.checking = Some(cx.link.call(Request::ReflowCheck(wanted.clone())));
@@ -123,6 +129,22 @@ impl Reflow {
             let options = model_options(&self.status, &reflow.model);
             if let Some(v) = Select::new("reflow.model", Some(&reflow.model), &options).width(240.0).show(ui).changed {
                 cx.config.set(path!["reflow", "model"], v);
+            }
+        });
+
+        let can_search = reflow.agent.can_search();
+        let search = if can_search {
+            "Lets the agent look up facts when it needs to, which takes a few seconds longer. Its searches, which can \
+             include words from your text, go to its search service."
+        } else if local {
+            "Not available with a local model."
+        } else {
+            "Not available with Antigravity: it cannot be allowed to search and nothing else."
+        };
+        SettingRow::new("Web search", search).disabled(!can_search).show(ui, |ui| {
+            let toggle = Toggle::new(reflow.web_search && can_search).disabled(!can_search);
+            if let Some(v) = toggle.color(tokens(ui.ctx()).cloud).show(ui).changed {
+                cx.config.set(path!["reflow", "web_search"], v);
             }
         });
 
@@ -239,8 +261,8 @@ impl Page for Reflow {
 
         Group::new("Agent")
             .description(
-                "Flow runs the agent's own program, on the account you signed in to it with. Its tools are off: it can \
-                 only write text.",
+                "Flow runs the agent's own program, on the account you signed in to it with. Apart from web \
+                 search, if you allow it, its tools are off.",
             )
             .show(ui, |ui| self.agent_group(ui, cx, &reflow));
 
@@ -320,6 +342,19 @@ mod tests {
         assert!(!p.h.shows("Server address") && p.h.shows("Program"));
         assert_eq!(validate_url("http://localhost:1/v1"), None);
         assert!(validate_url("localhost:1").is_some());
+    }
+
+    #[test]
+    fn web_search_is_offered_where_it_can_be_the_only_tool() {
+        let reasons = [
+            "Not available with a local model.",
+            "Not available with Antigravity: it cannot be allowed to search and nothing else.",
+        ];
+        for (agent, reason) in [("claude", None), ("opencode", None), ("local", Some(0)), ("antigravity", Some(1))] {
+            let p = page(json!({ "agent": agent, "web_search": true }));
+            assert_eq!(reasons.iter().position(|text| p.h.shows(text)), reason, "{agent}");
+        }
+        assert!(!page(json!({})).config().reflow.web_search, "off by default");
     }
 
     #[test]

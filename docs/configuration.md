@@ -134,6 +134,7 @@ Continues or rewords the text you are writing with a coding agent. See [Reflow](
 | `agent`              | `"codex"` \| `"claude"` \| `"antigravity"` \| `"opencode"` \| `"local"` | `"codex"`                     | What writes the text.                                                                                         |
 | `model`              | string                                                                   | `""`                          | The agent's name for a model. Empty uses its default; for Claude Code that is Haiku, for `local` the first one the server lists. |
 | `command`            | string                                                                   | `""`                          | Path to the agent's program. Empty looks for it on the `PATH` and in the usual install folders.               |
+| `web_search`         | boolean                                                                  | `false`                       | Let the agent search the web when it needs to. Has no effect with `antigravity` and `local`.                  |
 | `local_url`          | URL                                                                      | `"http://localhost:11434/v1"` | Server for `agent = "local"`, with the OpenAI chat completions API. The default is Ollama's.                  |
 | `read_before_cursor` | boolean                                                                  | `true`                        | With nothing highlighted, select and copy the text before the cursor. `false` only reads highlighted text.    |
 
@@ -316,6 +317,7 @@ voice = true
 agent = "codex"
 model = ""
 command = ""
+web_search = false
 local_url = "http://localhost:11434/v1"
 read_before_cursor = true
 

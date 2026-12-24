@@ -189,6 +189,7 @@ fn config_schema() -> &'static Schema {
             ("agent", default(Schema::Enum(&["codex", "claude", "antigravity", "opencode", "local"]), "codex")),
             ("model", default(string(), "")),
             ("command", default(string(), "")),
+            ("web_search", default(Schema::Boolean, false)),
             (
                 "local_url",
                 default(Schema::String { min: None, url: true, starts_with: None }, "http://localhost:11434/v1"),

@@ -272,6 +272,11 @@ impl ReflowAgent {
             Self::Local => "Local model",
         }
     }
+    /// Whether Flow can let it search the web and do nothing else. Antigravity
+    /// documents no rule for that, and a local model has no search.
+    pub fn can_search(self) -> bool {
+        matches!(self, Self::Codex | Self::Claude | Self::Opencode)
+    }
 }
 
 /// Reflow: completes the text at the cursor, or rewords the selection.
@@ -286,6 +291,8 @@ pub struct ReflowConfig {
     pub model: String,
     /// The agent's executable, when Flow does not find it by itself.
     pub command: String,
+    /// Let the agent search the web, if it is one that can.
+    pub web_search: bool,
     /// The OpenAI-compatible server `local` talks to.
     pub local_url: String,
     /// With nothing highlighted, read the text before the cursor by selecting and copying it.
@@ -300,6 +307,7 @@ impl Default for ReflowConfig {
             agent: ReflowAgent::Codex,
             model: String::new(),
             command: String::new(),
+            web_search: false,
             local_url: "http://localhost:11434/v1".into(),
             read_before_cursor: true,
         }

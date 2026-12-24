@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::prompt::SYSTEM;
+use crate::prompt::system;
 use crate::{AgentError, ErrorKind};
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(4);
@@ -49,7 +49,7 @@ pub(crate) async fn ask(
         let url = url.trim_end_matches('/');
         let body = json!({
             "model": model,
-            "messages": [{ "role": "system", "content": SYSTEM }, { "role": "user", "content": prompt }],
+            "messages": [{ "role": "system", "content": system(false) }, { "role": "user", "content": prompt }],
             "temperature": 0.3,
             "max_tokens": MAX_TOKENS,
         });

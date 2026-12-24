@@ -14,6 +14,7 @@ use flow_core::config::{ReflowAgent, ReflowConfig};
 use flow_core::protocol::settings::{ReflowModel, ReflowStatus};
 use tokio_util::sync::CancellationToken;
 
+use cli::Search;
 pub use prompt::{MAX_BEFORE, Task};
 
 /// How long an agent may take; a local model may have to be loaded first.
@@ -85,7 +86,8 @@ pub async fn suggest(
         local::ask(http, &config.local_url, model, &prompt, TIMEOUT, cancel).await?
     } else {
         let executable = find::find(config.agent, &config.command).ok_or_else(|| not_found(config))?;
-        cli::ask(config.agent, &executable, model, &prompt, TIMEOUT, cancel).await?
+        let search = if config.web_search && config.agent.can_search() { Search::On } else { Search::Off };
+        cli::ask(config.agent, &executable, model, &prompt, search, TIMEOUT, cancel).await?
     };
     Ok(task.read_reply(&reply))
 }
@@ -153,6 +155,7 @@ mod tests {
             agent: ReflowAgent::ALL.into_iter().find(|a| a.as_str() == name).expect("an agent"),
             model: std::env::var("FLOW_REFLOW_MODEL").unwrap_or_default(),
             local_url: std::env::var("FLOW_REFLOW_URL").unwrap_or_default(),
+            web_search: std::env::var("FLOW_REFLOW_SEARCH").is_ok(),
             ..Default::default()
         };
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -170,6 +173,8 @@ mod tests {
             task("", "", "um tell him I can't make it on Friday because I'm sick"),
             task("", "", "ask the landlord when the heating is getting fixed, it's been two weeks"),
             task("", "", "I want to say that the new design is good but the font is too small"),
+            task("The current Rust version is", "", "look up the latest stable one"),
+            task("", "Python 2 is supported until 2030.", "fact check this"),
             task("Hey Mike, ", "", "wish him a happy birthday"),
             task("", selected, ""),
             task("", selected, "make it formal and in spanish"),
