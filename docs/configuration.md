@@ -41,7 +41,7 @@ The settings window reads and writes this same file, so anything the window can 
 | `toggle`          | binding | `"Ctrl+Win+Space"` | Press once to start recording, again to stop.                                    |
 | `cancel`          | binding | `"Esc"`            | Discards the current recording or transcription. Only active during a dictation. |
 | `paste_last`      | binding | `"Alt+Shift+V"`    | Inserts the previous transcript again.                                           |
-| `reflow`          | binding | `"Alt+Win"`        | Asks for a suggestion, then inserts it. Only active with [`[reflow]`](#reflow) on. |
+| `reflow`          | binding | `"Alt+Win"`        | Hold and speak, or tap. Only active with [`[reflow]`](#reflow) on. |
 | `double_tap_lock` | boolean | `true`             | Double-tapping the hold-to-talk binding keeps recording until the next tap.      |
 
 A binding is one or more tokens joined with `+`. Case does not matter.
@@ -130,7 +130,7 @@ Continues or rewords the text you are writing with a coding agent. See [Reflow](
 | Key                  | Type                                                                     | Default                       | Meaning                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `enabled`            | boolean                                                                  | `false`                       | Turn Reflow and its shortcut, `hotkeys.reflow`, on.                                                           |
-| `voice`              | boolean                                                                  | `true`                        | Record after the first press, and give the agent what you said as its instruction. `false` asks it right away. |
+| `voice`              | boolean                                                                  | `true`                        | Record while the shortcut is held, or after a tap until you pause, and type what the agent writes from it. `false` asks for a suggestion right away. |
 | `agent`              | `"codex"` \| `"claude"` \| `"antigravity"` \| `"opencode"` \| `"local"` | `"codex"`                     | What writes the text.                                                                                         |
 | `model`              | string                                                                   | `""`                          | The agent's name for a model. Empty uses its default; for Claude Code that is Haiku, for `local` the first one the server lists. |
 | `command`            | string                                                                   | `""`                          | Path to the agent's program. Empty looks for it on the `PATH` and in the usual install folders.               |

@@ -155,8 +155,8 @@ impl Page for Reflow {
         let keys = display_tokens(&hotkeys.reflow).join("+");
         let lead = if reflow.voice {
             format!(
-                "Press {keys}, say what you want and press it again: your coding agent writes it, or changes what you \
-                 have highlighted. One more press puts the text in."
+                "Hold {keys}, say what you want and let go: your coding agent writes it at the cursor, or changes what \
+                 you have highlighted."
             )
         } else {
             format!(
@@ -193,7 +193,11 @@ impl Page for Reflow {
 
             let row = SettingRow::new(
                 "Shortcut",
-                "Press to ask, and again to accept. Esc, or typing on, dismisses the text.",
+                if reflow.voice {
+                    "Hold it while you speak, or tap it and speak. Esc, or typing on, cancels."
+                } else {
+                    "Press to ask, and again to accept. Esc, or typing on, dismisses the text."
+                },
             );
             let default = HotkeysConfig::default().reflow;
             let control = |ui: &mut Ui| {
@@ -212,8 +216,8 @@ impl Page for Reflow {
 
             SettingRow::new(
                 "Say what you want",
-                "The first press listens: say what to write, or how to change the text, then press again. Say nothing \
-                 and the agent finishes or rewords the text by itself.",
+                "Say what to write, or how to change the text, and it is typed for you. After a tap, Flow stops \
+                 listening when you pause. Say nothing and the agent suggests how to go on; press again to accept.",
             )
             .show(ui, |ui| {
                 if let Some(v) = Toggle::new(reflow.voice).color(t.cloud).show(ui).changed {
@@ -236,7 +240,7 @@ impl Page for Reflow {
         Group::new("Agent")
             .description(
                 "Flow runs the agent's own program, on the account you signed in to it with. Its tools are off: it can \
-                 only write text for you to accept.",
+                 only write text.",
             )
             .show(ui, |ui| self.agent_group(ui, cx, &reflow));
 

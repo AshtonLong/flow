@@ -90,6 +90,13 @@ async fn settle() {
     }
 }
 
+impl Reflow {
+    fn tap(&self) {
+        self.key_down();
+        self.key_up(false, true);
+    }
+}
+
 impl World {
     fn shown(&self) -> OverlayState {
         self.overlay.lock().last().cloned().unwrap_or_default()
@@ -105,7 +112,7 @@ impl World {
 #[tokio::test(start_paused = true)]
 async fn suggests_on_the_first_press_and_inserts_on_the_second() {
     let (w, reflow) = setup();
-    reflow.press();
+    reflow.tap();
     assert_eq!(w.phase(), OverlayPhase::Transcribing);
     assert!(w.shown().reflow && w.shown().cloud && *w.armed.lock());
     settle().await;
@@ -116,7 +123,7 @@ async fn suggests_on_the_first_press_and_inserts_on_the_second() {
     assert_eq!(w.task(), Task { before: "I had a look and".into(), ..Task::default() });
     assert_eq!(*w.inserted.lock(), Vec::<String>::new());
 
-    reflow.press();
+    reflow.tap();
     settle().await;
     assert_eq!(*w.inserted.lock(), [" it is fine."]);
     assert_eq!(w.phase(), OverlayPhase::Done);
@@ -130,12 +137,12 @@ async fn suggests_on_the_first_press_and_inserts_on_the_second() {
 async fn rewords_highlighted_text() {
     let (w, reflow) = setup();
     *w.field.lock() = Some(Ok(FieldText { selection: Some("hey".into()), before: String::new() }));
-    reflow.press();
+    reflow.tap();
     settle().await;
     assert_eq!(w.task(), Task { selection: Some("hey".into()), ..Task::default() });
     reflow.cancel();
     *w.field.lock() = Some(Ok(FieldText { selection: Some("x".repeat(MAX_SELECTION + 1)), before: String::new() }));
-    reflow.press();
+    reflow.tap();
     settle().await;
     assert_eq!(w.phase(), OverlayPhase::Error);
     assert_eq!(w.tasks.lock().len(), 1);
@@ -146,14 +153,16 @@ async fn with_voice_it_listens_first() {
     let (w, reflow) = setup();
     w.config.lock().reflow.voice = true;
     *w.heard.lock() = Some(Ok(Some("make it shorter".into())));
-    reflow.press();
+    reflow.tap();
     settle().await;
     assert!(reflow.capturing());
     assert_eq!(w.phase(), OverlayPhase::Hidden, "the microphone is not on yet");
     reflow.on_capture_started();
     assert_eq!(w.phase(), OverlayPhase::Listening);
+    assert!(w.shown().locked, "no key is held");
     reflow.on_capture_chunk(&[0.1; 1000]);
-    reflow.press();
+    assert!(w.reads.lock().is_empty(), "presses keys only once the user is done");
+    reflow.tap();
     assert_eq!(w.phase(), OverlayPhase::Transcribing);
     reflow.on_capture_chunk(&[0.1; 500]);
     reflow.on_capture_stopped();
@@ -161,17 +170,77 @@ async fn with_voice_it_listens_first() {
     settle().await;
     assert_eq!(*w.transcribed.lock(), [1500]);
     assert_eq!(w.task().instruction.as_deref(), Some("make it shorter"));
-    assert_eq!(w.phase(), OverlayPhase::Suggestion);
+    assert_eq!(*w.inserted.lock(), [" it is fine."], "typed without another press");
+    assert_eq!(w.phase(), OverlayPhase::Done);
     assert_eq!(*w.microphone.lock(), ["start", "stop"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn records_while_held_and_types_after() {
+    let (w, reflow) = setup();
+    w.config.lock().reflow.voice = true;
+    *w.heard.lock() = Some(Ok(Some("say thanks".into())));
+    reflow.key_down();
+    reflow.on_capture_started();
+    assert_eq!((w.phase(), w.shown().locked), (OverlayPhase::Listening, false));
+    // Held, it waits out any pause.
+    reflow.on_capture_chunk(&[0.1; 16_000]);
+    reflow.on_capture_chunk(&[0.0; 80_000]);
+    assert!(reflow.capturing() && *w.microphone.lock() == ["start"]);
+    reflow.key_up(false, false);
+    reflow.on_capture_stopped();
+    settle().await;
+    assert_eq!(*w.inserted.lock(), [" it is fine."]);
+
+    // A longer shortcut that starts with the same keys.
+    reflow.key_down();
+    reflow.key_up(true, false);
+    settle().await;
+    assert!(!reflow.capturing());
+    assert_eq!((w.phase(), w.tasks.lock().len()), (OverlayPhase::Hidden, 1));
+    assert_eq!(*w.microphone.lock(), ["start", "stop", "start", "stop"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_tap_a_pause_ends_the_recording() {
+    let (w, reflow) = setup();
+    w.config.lock().reflow.voice = true;
+    *w.heard.lock() = Some(Ok(Some("say thanks".into())));
+    reflow.tap();
+    reflow.on_capture_started();
+    reflow.on_capture_chunk(&[0.0; 80_000]);
+    reflow.on_capture_chunk(&[0.1; 16_000]);
+    assert_eq!(*w.microphone.lock(), ["start"]);
+    reflow.on_capture_chunk(&[0.0; 40_000]);
+    assert_eq!(*w.microphone.lock(), ["start", "stop"]);
+    reflow.on_capture_stopped();
+    settle().await;
+    assert_eq!(*w.inserted.lock(), [" it is fine."]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn commands_are_shown_before_they_go_into_a_terminal() {
+    let (w, reflow) = setup();
+    w.config.lock().reflow.voice = true;
+    w.config.lock().insert.paste_shortcut = "Ctrl+Shift+V".into();
+    *w.heard.lock() = Some(Ok(Some("list the files".into())));
+    for (answer, phase) in [("ls", OverlayPhase::Done), ("ls\npwd", OverlayPhase::Suggestion)] {
+        *w.answer.lock() = Some(Ok(Some(answer.into())));
+        reflow.tap();
+        reflow.tap();
+        reflow.on_capture_stopped();
+        settle().await;
+        assert_eq!(w.phase(), phase, "{answer:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn silence_is_a_plain_suggestion_and_a_stuck_microphone_does_not_hold_it_up() {
     let (w, reflow) = setup();
     w.config.lock().reflow.voice = true;
-    reflow.press();
+    reflow.tap();
     settle().await;
-    reflow.press();
+    reflow.tap();
     // The microphone never says it stopped.
     tokio::time::sleep(FLUSH_TIMEOUT * 2).await;
     settle().await;
@@ -183,18 +252,18 @@ async fn silence_is_a_plain_suggestion_and_a_stuck_microphone_does_not_hold_it_u
 async fn what_the_user_wants_is_enough_in_an_empty_field() {
     let (w, reflow) = setup();
     *w.field.lock() = Some(Ok(FieldText::default()));
-    reflow.press();
+    reflow.tap();
     settle().await;
     assert_eq!(w.phase(), OverlayPhase::Notice);
     assert!(w.tasks.lock().is_empty(), "no text, nothing to ask");
     w.config.lock().reflow.voice = true;
     *w.heard.lock() = Some(Ok(Some("write a thank you note".into())));
-    reflow.press();
+    reflow.tap();
     settle().await;
-    reflow.press();
+    reflow.tap();
     reflow.on_capture_stopped();
     settle().await;
-    assert_eq!(w.phase(), OverlayPhase::Suggestion);
+    assert_eq!(w.phase(), OverlayPhase::Done);
 }
 
 #[tokio::test(start_paused = true)]
@@ -202,9 +271,9 @@ async fn cancelling_stops_the_agent_and_types_nothing() {
     let (w, reflow) = setup();
     assert!(!reflow.cancel(), "nothing to cancel");
     *w.answer.lock() = None;
-    reflow.press();
+    reflow.tap();
     settle().await;
-    reflow.press();
+    reflow.tap();
     assert_eq!(w.phase(), OverlayPhase::Transcribing, "a press while it thinks does nothing");
     assert!(reflow.cancel());
     assert!(w.tasks.lock()[0].1.is_cancelled());
@@ -213,7 +282,7 @@ async fn cancelling_stops_the_agent_and_types_nothing() {
 
     // A new run is not touched by the old one.
     *w.answer.lock() = Some(Ok(Some("new".into())));
-    reflow.press();
+    reflow.tap();
     settle().await;
     assert_eq!(w.shown().message.as_deref(), Some("new"));
     assert!(reflow.cancel());
@@ -225,7 +294,7 @@ async fn cancelling_stops_the_agent_and_types_nothing() {
 async fn cancelling_a_recording_releases_the_microphone() {
     let (w, reflow) = setup();
     w.config.lock().reflow.voice = true;
-    reflow.press();
+    reflow.tap();
     reflow.on_capture_started();
     settle().await;
     assert!(reflow.cancel());
@@ -238,7 +307,7 @@ async fn cancelling_a_recording_releases_the_microphone() {
 #[tokio::test(start_paused = true)]
 async fn an_ignored_suggestion_goes_away() {
     let (w, reflow) = setup();
-    reflow.press();
+    reflow.tap();
     settle().await;
     tokio::time::sleep(SUGGESTION_LIFETIME + Duration::from_secs(1)).await;
     assert_eq!(w.phase(), OverlayPhase::Hidden);
@@ -249,12 +318,12 @@ async fn an_ignored_suggestion_goes_away() {
 async fn failures_are_shown() {
     let (w, reflow) = setup();
     *w.answer.lock() = Some(Ok(None));
-    reflow.press();
+    reflow.tap();
     settle().await;
     assert_eq!((w.phase(), w.shown().message.as_deref()), (OverlayPhase::Notice, Some("Nothing to add")));
 
     *w.field.lock() = Some(Err(InsertFailure::NoTarget));
-    reflow.press();
+    reflow.tap();
     settle().await;
     let shown = w.shown();
     assert_eq!((shown.phase, shown.message.as_deref()), (OverlayPhase::Error, Some("No text field focused")));
@@ -262,7 +331,7 @@ async fn failures_are_shown() {
     // A microphone that fails says so too.
     *w.field.lock() = Some(Ok(FieldText::default()));
     w.config.lock().reflow.voice = true;
-    reflow.press();
+    reflow.tap();
     reflow.on_capture_error(CaptureErrorReason::Permission, None);
     settle().await;
     assert_eq!(w.phase(), OverlayPhase::Error);
@@ -270,9 +339,9 @@ async fn failures_are_shown() {
     // Text that has nowhere to go is not lost.
     let (w, reflow) = setup();
     *w.insert_result.lock() = Some(InsertResult::clipboard(InsertFailure::TargetClosed));
-    reflow.press();
+    reflow.tap();
     settle().await;
-    reflow.press();
+    reflow.tap();
     settle().await;
     assert_eq!(w.shown().message.as_deref(), Some("The window was closed — copied to clipboard"));
 }
@@ -281,16 +350,16 @@ async fn failures_are_shown() {
 async fn stays_out_of_the_way() {
     let (w, reflow) = setup();
     w.config.lock().reflow.enabled = false;
-    reflow.press();
+    reflow.tap();
     w.config.lock().reflow.enabled = true;
     *w.dictating.lock() = true;
-    reflow.press();
+    reflow.tap();
     settle().await;
     assert!(w.reads.lock().is_empty(), "off, or a dictation is going on");
 
     *w.dictating.lock() = false;
     w.config.lock().insert.paste_shortcut = "ctrl+shift+v".into();
-    reflow.press();
+    reflow.tap();
     settle().await;
     assert!(!w.reads.lock()[0].before, "selects nothing in a terminal");
 }
@@ -299,7 +368,7 @@ async fn stays_out_of_the_way() {
 async fn the_cloud_shows_only_when_text_leaves_this_computer() {
     let (w, reflow) = setup();
     w.config.lock().reflow.agent = ReflowAgent::Local;
-    reflow.press();
+    reflow.tap();
     settle().await;
     assert!(w.overlay.lock().iter().all(|state| !state.cloud));
 }

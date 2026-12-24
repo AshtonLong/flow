@@ -3,7 +3,8 @@
 //!
 //! - Commands arrive on stdin, one per line: `hotkey hold-start`,
 //!   `hotkey hold-end`, `hotkey toggle`, `hotkey cancel`, `hotkey lock`,
-//!   `hotkey paste-last`, `hotkey reflow`, `settings [page]`, `quit`, and
+//!   `hotkey paste-last`, `hotkey reflow-start`, `hotkey reflow-tap` or
+//!   `hotkey reflow-end` (a tap or a hold let go), `settings [page]`, `quit`, and
 //!   `ipc {"id":1,"method":"ConfigGet"}`: a settings-window request, answered
 //!   by the same handler the window uses (the Electron suite's
 //!   `settings.evaluate(() => window.flow.…)`).
@@ -96,7 +97,9 @@ fn hotkey(name: &str) -> Option<HotkeyEvent> {
         "toggle" => HotkeyEvent::Toggle,
         "cancel" => HotkeyEvent::Cancel,
         "paste-last" => HotkeyEvent::PasteLast,
-        "reflow" => HotkeyEvent::Reflow,
+        "reflow-start" => HotkeyEvent::ReflowStart,
+        "reflow-tap" => HotkeyEvent::ReflowEnd { aborted: false, tapped: true },
+        "reflow-end" => HotkeyEvent::ReflowEnd { aborted: false, tapped: false },
         "reflow-interrupt" => HotkeyEvent::ReflowInterrupt,
         _ => return None,
     })

@@ -321,7 +321,7 @@ impl DictationSession {
                 self.rt.spawn(async move { me.paste_last().await });
             }
             // Reflow's own; see `reflow.rs`.
-            HotkeyEvent::Reflow | HotkeyEvent::ReflowInterrupt => {}
+            HotkeyEvent::ReflowStart | HotkeyEvent::ReflowEnd { .. } | HotkeyEvent::ReflowInterrupt => {}
         }
     }
 

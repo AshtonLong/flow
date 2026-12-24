@@ -1,12 +1,13 @@
-//! Reflow: an agent finishes the text at the cursor, or rewords the highlighted
-//! text, and a second press of the shortcut puts its suggestion in.
+//! Reflow: an agent writes what the user says they want, finishes the text at
+//! the cursor, or rewords the highlighted text.
 //!
-//!   Idle → (Recording →) Thinking → Ready → Inserting → Idle
+//!   Idle → (Recording →) Thinking → (Ready →) Inserting → Idle
 //!
-//! With `reflow.voice` the first press also records what the user wants, and the
-//! press after that ends the recording. Nothing is typed until the user accepts,
-//! and anything that would make the suggestion wrong cancels it: Esc, typing, a
-//! dictation, the lock screen.
+//! With `reflow.voice` it records while the shortcut is held. After a tap it
+//! records until the user pauses or taps again. What was asked for aloud is
+//! typed when it is done; a suggestion nobody described waits in `Ready` for
+//! another press. Anything that would make the text wrong cancels it: Esc,
+//! typing, a dictation, the lock screen.
 //!
 //! Like the dictation session, state lives behind one mutex and outbound calls
 //! never call back in synchronously.
@@ -29,6 +30,7 @@ use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::pause::Pause;
 use crate::session::{BoxFuture, InsertRequest, SessionCapture, SessionOverlay, TranscribeFailure, flash_ms};
 
 /// A suggestion nobody accepts goes away: by then the text has moved on.
@@ -77,9 +79,25 @@ struct Recording {
     audio: Vec<f32>,
     /// Audio is flowing from the microphone.
     started: bool,
+    /// Started by a tap: no key is held to say when it ends.
+    hands_free: bool,
+    pause: Pause,
     done: oneshot::Sender<Vec<f32>>,
     /// Ends the recording at its maximum length, then the wait for its last chunk.
     timer: AbortHandle,
+}
+
+/// What the shortcut was pressed for, decided when it goes down.
+#[derive(Default)]
+enum Press {
+    #[default]
+    Nothing,
+    /// It started this run's recording.
+    Record(u64),
+    /// To ask for a suggestion once it is let go.
+    Ask,
+    /// To move on the run that was there.
+    Next,
 }
 
 enum Stage {
@@ -103,6 +121,7 @@ struct Run {
 #[derive(Default)]
 struct State {
     run: Option<Run>,
+    press: Press,
     last_id: u64,
     flash: Option<OverlayState>,
     flash_timer: Option<AbortHandle>,
@@ -113,6 +132,13 @@ pub struct Reflow {
     state: Mutex<State>,
     rt: Handle,
     me: Weak<Reflow>,
+}
+
+/// What the agent wrote.
+struct Answer {
+    text: String,
+    /// The user described it: type it without asking.
+    insert: bool,
 }
 
 /// Why a run ended without a suggestion: what the overlay says.
@@ -164,14 +190,52 @@ impl Reflow {
 
     // ── The shortcut ─────────────────────────────────────────────────────────
 
-    /// The shortcut was pressed: starts, ends the recording, or accepts.
-    pub fn press(&self) {
+    /// The shortcut went down. Only a recording starts now: the keys may turn out
+    /// to be the start of a longer shortcut.
+    pub fn key_down(&self) {
         let mut st = self.state.lock();
-        match st.run.as_ref().map(|run| &run.stage) {
-            None => self.start(&mut st),
-            Some(Stage::Recording(_)) => self.stop_recording(&mut st),
-            Some(Stage::Ready(_)) => self.accept(&mut st),
-            Some(Stage::Flushing(_) | Stage::Thinking | Stage::Inserting) => {}
+        st.press = if st.run.is_some() {
+            Press::Next
+        } else {
+            match self.may_start() {
+                None => Press::Nothing,
+                Some((config, _)) if !config.reflow.voice => Press::Ask,
+                Some((config, target)) => Press::Record(self.start(&mut st, config, target)),
+            }
+        };
+    }
+
+    /// The shortcut was let go, as a tap or after a hold. `aborted`: it was a longer one.
+    pub fn key_up(&self, aborted: bool, tapped: bool) {
+        let mut st = self.state.lock();
+        let press = std::mem::take(&mut st.press);
+        match press {
+            Press::Record(id) => {
+                let Some(run) = st.run.as_mut().filter(|run| run.id == id) else { return };
+                match &mut run.stage {
+                    _ if aborted => self.end(&mut st, None),
+                    Stage::Recording(recording) if tapped => {
+                        recording.hands_free = true;
+                        if recording.pause.hear(&[]) {
+                            self.stop_recording(&mut st);
+                        } else {
+                            self.refresh(&mut st);
+                        }
+                    }
+                    _ => self.stop_recording(&mut st),
+                }
+            }
+            Press::Ask if !aborted && st.run.is_none() => {
+                if let Some((config, target)) = self.may_start() {
+                    self.start(&mut st, config, target);
+                }
+            }
+            Press::Next if !aborted => match st.run.as_ref().map(|run| &run.stage) {
+                Some(Stage::Recording(_)) => self.stop_recording(&mut st),
+                Some(Stage::Ready(_)) => self.accept(&mut st),
+                _ => {}
+            },
+            Press::Nothing | Press::Ask | Press::Next => {}
         }
     }
 
@@ -186,16 +250,17 @@ impl Reflow {
         true
     }
 
-    fn start(&self, st: &mut State) {
+    /// The settings and the app to run with, unless Reflow is off or something else is going on.
+    fn may_start(&self) -> Option<(Arc<Config>, Option<FocusedApp>)> {
         if !(self.deps.may_start)() {
-            return;
+            return None;
         }
         let target = (self.deps.get_focused_app)();
         let resolved = resolve_profile(&(self.deps.get_config)(), target.as_ref());
-        if resolved.disabled || !resolved.config.reflow.enabled {
-            return;
-        }
-        let config = Arc::new(resolved.config);
+        (!resolved.disabled && resolved.config.reflow.enabled).then(|| (Arc::new(resolved.config), target))
+    }
+
+    fn start(&self, st: &mut State, config: Arc<Config>, target: Option<FocusedApp>) -> u64 {
         st.last_id += 1;
         let (id, cancel) = (st.last_id, CancellationToken::new());
 
@@ -203,7 +268,9 @@ impl Reflow {
             let (done, speech) = oneshot::channel();
             let max = Duration::from_secs(config.audio.max_recording_seconds.max(0) as u64);
             let timer = self.after(max, id, Self::stop_recording);
-            (Stage::Recording(Recording { audio: Vec::new(), started: false, done, timer }), Some(speech))
+            let (audio, pause) = (Vec::new(), Pause::default());
+            let recording = Recording { audio, started: false, hands_free: false, pause, done, timer };
+            (Stage::Recording(recording), Some(speech))
         } else {
             (Stage::Thinking, None)
         };
@@ -218,60 +285,73 @@ impl Reflow {
         st.run = Some(Run { id, stage, cancel: cancel.clone(), config: config.clone(), target: target.clone() });
         self.refresh(st);
 
-        let Some(me) = self.me.upgrade() else { return };
-        self.rt.spawn(async move {
-            let result = me.think(config, target, speech, cancel).await;
-            me.finish(id, result);
-        });
+        if let Some(me) = self.me.upgrade() {
+            self.rt.spawn(async move {
+                let result = me.think(config, target, speech, cancel).await;
+                me.finish(id, result);
+            });
+        }
+        id
     }
 
-    /// Reads the field, hears what the user wants, and asks the agent.
+    /// Hears what the user wants, reads the field, and asks the agent.
     async fn think(
         &self,
         config: Arc<Config>,
         target: Option<FocusedApp>,
         speech: Option<oneshot::Receiver<Vec<f32>>>,
         cancel: CancellationToken,
-    ) -> Result<String, Failure> {
+    ) -> Result<Answer, Failure> {
+        // Reading presses keys, which has to wait until the user lets go of theirs.
+        let audio = match speech {
+            // Dropped when the run is cancelled.
+            Some(speech) => Some(speech.await.map_err(|_| Failure::Cancelled)?),
+            None => None,
+        };
+        let hear = async {
+            match audio {
+                Some(audio) => (self.deps.transcribe)(audio, config.clone(), cancel.clone()).await,
+                None => Ok(None),
+            }
+        };
         let before = config.reflow.read_before_cursor && !is_terminal(&config);
-        let field = (self.deps.read)(ReadRequest { before, target, cancel: cancel.clone() }).await;
+        let read = (self.deps.read)(ReadRequest { before, target, cancel: cancel.clone() });
+        let (field, heard) = tokio::join!(read, hear);
+        if cancel.is_cancelled() {
+            return Err(Failure::Cancelled);
+        }
         let field = field.map_err(read_failure)?;
         if field.selection.as_ref().is_some_and(|text| text.chars().count() > MAX_SELECTION) {
             return Err(Failure::Error("Too much text is highlighted".into()));
         }
 
-        let instruction = match speech {
-            None => None,
-            Some(speech) => {
-                // Dropped when the run is cancelled.
-                let audio = speech.await.map_err(|_| Failure::Cancelled)?;
-                let heard = (self.deps.transcribe)(audio, config.clone(), cancel.clone()).await;
-                heard.map_err(|err| if err.aborted { Failure::Cancelled } else { Failure::Error(err.user_message) })?
-            }
-        };
-        if cancel.is_cancelled() {
-            return Err(Failure::Cancelled);
-        }
+        let instruction =
+            heard.map_err(|err| if err.aborted { Failure::Cancelled } else { Failure::Error(err.user_message) })?;
         let selection = field.selection.filter(|text| !text.trim().is_empty());
         if selection.is_none() && field.before.trim().is_empty() && instruction.is_none() {
             return Err(Failure::Nothing("No text to work with — highlight some first"));
         }
 
+        let asked_for = instruction.is_some();
         let task = Task { before: field.before, selection, instruction };
         match (self.deps.suggest)(task, config.reflow.clone(), cancel).await {
-            Ok(Some(text)) => Ok(text),
+            // Several lines in a terminal could run as commands: those are shown first.
+            Ok(Some(text)) => Ok(Answer { insert: asked_for && !(is_terminal(&config) && text.contains('\n')), text }),
             Ok(None) => Err(Failure::Nothing("Nothing to add")),
             Err(err) if err.kind == ErrorKind::Cancelled => Err(Failure::Cancelled),
             Err(err) => Err(Failure::Error(err.to_string())),
         }
     }
 
-    fn finish(&self, id: u64, result: Result<String, Failure>) {
+    fn finish(&self, id: u64, result: Result<Answer, Failure>) {
         let mut st = self.state.lock();
         let Some(run) = st.run.as_mut().filter(|run| run.id == id) else { return };
         match result {
-            Ok(text) => {
-                run.stage = Stage::Ready(text);
+            Ok(answer) => {
+                run.stage = Stage::Ready(answer.text);
+                if answer.insert {
+                    return self.accept(&mut st);
+                }
                 self.after(SUGGESTION_LIFETIME, id, |me, st| {
                     if st.run.as_ref().is_some_and(|run| matches!(run.stage, Stage::Ready(_))) {
                         me.end(st, None);
@@ -352,10 +432,17 @@ impl Reflow {
     }
 
     pub fn on_capture_chunk(&self, pcm: &[f32]) {
-        if let Some(Run { stage: Stage::Recording(recording) | Stage::Flushing(recording), .. }) =
-            self.state.lock().run.as_mut()
-        {
-            recording.audio.extend_from_slice(pcm);
+        let mut st = self.state.lock();
+        let Some(run) = st.run.as_mut() else { return };
+        match &mut run.stage {
+            Stage::Recording(recording) => {
+                recording.audio.extend_from_slice(pcm);
+                if recording.pause.hear(pcm) && recording.hands_free {
+                    self.stop_recording(&mut st);
+                }
+            }
+            Stage::Flushing(recording) => recording.audio.extend_from_slice(pcm),
+            _ => {}
         }
     }
 
@@ -439,8 +526,8 @@ impl Reflow {
         self.deps.overlay.set_state(match &run.stage {
             // As in a dictation, "Listening" appears once it is true.
             Stage::Recording(recording) if !recording.started => OverlayState::hidden(),
-            Stage::Recording(_) => OverlayState {
-                locked: true,
+            Stage::Recording(recording) => OverlayState {
+                locked: recording.hands_free,
                 cloud: (self.deps.is_cloud)(&run.config.model.active),
                 ..state(OverlayPhase::Listening, "Listening")
             },

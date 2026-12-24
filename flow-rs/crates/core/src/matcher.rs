@@ -24,10 +24,14 @@ pub enum HotkeyEvent {
     Toggle,
     Cancel,
     PasteLast,
-    /// The Reflow binding was pressed. A binding of modifiers alone (`Alt+Win`)
-    /// counts once it is let go with no other key pressed, as it starts many
-    /// longer shortcuts.
-    Reflow,
+    /// The Reflow binding is down.
+    ReflowStart,
+    ReflowEnd {
+        /// Another key was pressed too, so it was a different shortcut.
+        aborted: bool,
+        /// Let go at once: a tap rather than a hold.
+        tapped: bool,
+    },
     /// A key that is not a modifier was pressed while Reflow is busy: the text
     /// it read is out of date.
     ReflowInterrupt,
@@ -113,8 +117,8 @@ pub struct HotkeyMatcher {
     double_tap_lock: bool,
     cancel_armed: bool,
     reflow_armed: bool,
-    /// The modifiers of the Reflow binding, and nothing else, have been pressed.
-    reflow_pending: bool,
+    /// When the Reflow binding went down, while it is held.
+    reflow_since: Option<f64>,
 
     /// Held keys, in the order they went down.
     down: IndexSet<String>,
@@ -143,7 +147,7 @@ impl HotkeyMatcher {
             double_tap_lock: true,
             cancel_armed: false,
             reflow_armed: false,
-            reflow_pending: false,
+            reflow_since: None,
             down: IndexSet::new(),
             confirmed: IndexSet::new(),
             suspects: IndexSet::new(),
@@ -164,10 +168,13 @@ impl HotkeyMatcher {
         self.toggle = parse_binding(&bindings.toggle);
         self.cancel = parse_binding(&bindings.cancel);
         self.paste_last = parse_binding(&bindings.paste_last);
-        self.reflow = parse_binding(&bindings.reflow);
-        self.reflow_pending = false;
-        self.double_tap_lock = bindings.double_tap_lock;
         let mut events = Vec::new();
+        let reflow = parse_binding(&bindings.reflow);
+        if !same_binding(reflow.as_ref(), self.reflow.as_ref()) {
+            events.extend(self.abort_reflow());
+        }
+        self.reflow = reflow;
+        self.double_tap_lock = bindings.double_tap_lock;
         if !hold_changed {
             return events;
         }
@@ -191,9 +198,8 @@ impl HotkeyMatcher {
         self.reflow_armed = armed;
     }
 
-    /// The Reflow binding's modifiers are held and will fire when let go.
-    pub fn reflow_pending(&self) -> bool {
-        self.reflow_pending
+    fn abort_reflow(&mut self) -> Option<HotkeyEvent> {
+        self.reflow_since.take().map(|_| HotkeyEvent::ReflowEnd { aborted: true, tapped: false })
     }
 
     /// Auto-repeat downs for a key already held are ignored.
@@ -202,9 +208,21 @@ impl HotkeyMatcher {
             return Vec::new();
         }
         let mut events = self.press(key);
-        self.reflow_pending = events.is_empty()
-            && self.reflow.as_ref().is_some_and(|reflow| modifiers_only(reflow) && self.exactly(reflow));
-        if self.reflow_armed && events.is_empty() && generic_of(key).is_none() {
+        let interrupts = self.reflow_armed && events.is_empty() && generic_of(key).is_none();
+        if self.reflow_since.is_some() {
+            // The other Alt changes nothing; any other key makes it a longer shortcut.
+            if !self.reflow.as_ref().is_some_and(|reflow| matches_binding(key, reflow)) {
+                events.extend(self.abort_reflow());
+            }
+        } else if events.is_empty()
+            && self.reflow.as_ref().is_some_and(|reflow| modifiers_only(reflow) && self.exactly(reflow))
+        {
+            events.push(HotkeyEvent::ReflowStart);
+        }
+        if events.contains(&HotkeyEvent::ReflowStart) {
+            self.reflow_since = Some((self.now)());
+        }
+        if interrupts {
             events.push(HotkeyEvent::ReflowInterrupt);
         }
         events
@@ -273,8 +291,11 @@ impl HotkeyMatcher {
         if !self.down.shift_remove(key) {
             return events;
         }
-        if std::mem::take(&mut self.reflow_pending) {
-            events.push(HotkeyEvent::Reflow);
+        if let Some(since) = self.reflow_since
+            && !self.reflow.as_ref().is_some_and(|b| binding_satisfied(b, self.down.iter().map(String::as_str)))
+        {
+            self.reflow_since = None;
+            events.push(HotkeyEvent::ReflowEnd { aborted: false, tapped: (self.now)() - since < self.tap_max_ms });
         }
         if self.hold_state == HoldState::Idle {
             return events;
@@ -316,7 +337,7 @@ impl HotkeyMatcher {
                 Some(false) if self.confirmed.contains(&key) => {
                     if self.suspects.contains(&key) {
                         // A release nobody saw is not the user letting go to run Reflow.
-                        self.reflow_pending = false;
+                        events.extend(self.abort_reflow());
                         events.extend(self.key_up(&key));
                     } else {
                         self.suspects.insert(key);
@@ -336,8 +357,11 @@ impl HotkeyMatcher {
         self.suspects.clear();
         self.hold_state = HoldState::Idle;
         self.last_tap_at = None;
-        self.reflow_pending = false;
-        if was_active { vec![HotkeyEvent::HoldEnd { aborted: true }] } else { Vec::new() }
+        let mut events: Vec<HotkeyEvent> = self.abort_reflow().into_iter().collect();
+        if was_active {
+            events.push(HotkeyEvent::HoldEnd { aborted: true });
+        }
+        events
     }
 
     /// True while any binding's keys are partially or fully held (used to delay paste until released).
@@ -361,7 +385,7 @@ impl HotkeyMatcher {
             (if self.cancel_armed || self.reflow_armed { self.cancel.as_ref() } else { None }, HotkeyEvent::Cancel),
             (self.toggle.as_ref(), HotkeyEvent::Toggle),
             (self.paste_last.as_ref(), HotkeyEvent::PasteLast),
-            (self.reflow.as_ref().filter(|b| !modifiers_only(b)), HotkeyEvent::Reflow),
+            (self.reflow.as_ref().filter(|b| !modifiers_only(b)), HotkeyEvent::ReflowStart),
         ];
         for (binding, event) in candidates {
             let Some(binding) = binding else { continue };
@@ -1284,40 +1308,51 @@ mod tests {
     mod reflow {
         use super::*;
 
-        const REFLOW: HotkeyEvent = HotkeyEvent::Reflow;
+        const DOWN: HotkeyEvent = HotkeyEvent::ReflowStart;
+        const TAP: HotkeyEvent = HotkeyEvent::ReflowEnd { aborted: false, tapped: true };
+        const HELD: HotkeyEvent = HotkeyEvent::ReflowEnd { aborted: false, tapped: false };
+        const OTHER: HotkeyEvent = HotkeyEvent::ReflowEnd { aborted: true, tapped: false };
         const INTERRUPT: HotkeyEvent = HotkeyEvent::ReflowInterrupt;
 
         #[test]
-        fn a_chord_of_modifiers_fires_once_it_is_let_go() {
+        fn tells_a_tap_from_a_hold() {
             let mut t = setup(Overrides::default());
             for keys in [["LWin", "LAlt"], ["RAlt", "LWin"]] {
                 t.down(&keys);
-                assert!(t.matcher.reflow_pending());
-                assert_eq!(t.take(), vec![]);
+                assert_eq!(t.take(), vec![DOWN]);
                 t.up(&keys);
-                assert_eq!(t.take(), vec![REFLOW], "once, not again for the second key");
+                assert_eq!(t.take(), vec![TAP], "once, not again for the second key");
             }
+            t.down(&["LWin", "LAlt"]);
+            t.advance(1000.0);
+            t.up(&["LAlt", "LWin"]);
+            assert_eq!(t.take(), vec![DOWN, HELD]);
         }
 
         #[test]
         fn a_longer_shortcut_is_not_reflow() {
             let mut t = setup(Overrides::default());
             t.down(&["LWin", "LAlt", "R"]);
-            assert!(!t.matcher.reflow_pending());
             t.up(&["R", "LAlt", "LWin"]);
-            assert_eq!(t.take(), vec![]);
+            assert_eq!(t.take(), vec![DOWN, OTHER]);
             t.down(&["LCtrl", "LAlt", "LWin"]);
             t.up(&["LWin", "LAlt", "LCtrl"]);
-            assert!(!t.take().contains(&REFLOW));
+            assert!(!t.take().contains(&DOWN));
+            t.down(&["LAlt", "LWin", "RAlt"]);
+            t.up(&["RAlt", "LAlt", "LWin"]);
+            assert_eq!(t.take(), vec![DOWN, TAP], "the other Alt is not a longer shortcut");
         }
 
         #[test]
-        fn a_chord_with_a_key_fires_when_pressed() {
+        fn a_chord_with_a_key_is_held_by_that_key() {
             let mut t = setup(Overrides { reflow: Some("Alt+Win+J"), ..Overrides::default() });
             t.down(&["LAlt", "LWin"]);
-            assert!(!t.matcher.reflow_pending());
+            assert_eq!(t.take(), vec![]);
             t.down(&["J"]);
-            assert_eq!(t.take(), vec![REFLOW]);
+            assert_eq!(t.take(), vec![DOWN]);
+            t.advance(1000.0);
+            t.up(&["J", "LAlt", "LWin"]);
+            assert_eq!(t.take(), vec![HELD]);
         }
 
         #[test]
@@ -1341,19 +1376,26 @@ mod tests {
             t.down(&["Esc"]);
             assert_eq!(t.take(), vec![CANCEL]);
             t.up(&["Esc"]);
-            // Pressing the chord again accepts; it is not an interruption.
+            // Pressing the chord again is not an interruption; a longer one is.
             t.down(&["LAlt", "LWin"]);
             t.up(&["LAlt", "LWin"]);
-            assert_eq!(t.take(), vec![REFLOW]);
+            assert_eq!(t.take(), vec![DOWN, TAP]);
+            t.down(&["LAlt", "LWin", "R"]);
+            assert_eq!(t.take(), vec![DOWN, OTHER, INTERRUPT]);
         }
 
         #[test]
-        fn forgetting_the_held_keys_forgets_the_chord() {
+        fn forgetting_the_held_keys_ends_the_press() {
             let mut t = setup(Overrides::default());
             t.down(&["LAlt", "LWin"]);
-            t.matcher.reset();
+            assert_eq!(t.matcher.reset(), vec![OTHER]);
             t.up(&["LAlt", "LWin"]);
-            assert_eq!(t.take(), vec![]);
+            assert_eq!(t.take(), vec![DOWN]);
+            t.down(&["LAlt", "LWin"]);
+            t.set_bindings(Overrides { cancel: Some("F1"), ..Overrides::default() });
+            assert_eq!(t.take(), vec![DOWN], "its binding did not change");
+            t.set_bindings(Overrides { reflow: Some(""), ..Overrides::default() });
+            assert_eq!(t.take(), vec![OTHER]);
         }
     }
 }

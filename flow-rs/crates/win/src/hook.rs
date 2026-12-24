@@ -63,11 +63,11 @@ pub struct InputHookDeps {
 fn action_of(event: HotkeyEvent) -> Option<HotkeyAction> {
     match event {
         HotkeyEvent::HoldStart | HotkeyEvent::Lock => Some(HotkeyAction::HoldToTalk),
-        HotkeyEvent::HoldEnd { .. } | HotkeyEvent::ReflowInterrupt => None,
+        HotkeyEvent::HoldEnd { .. } | HotkeyEvent::ReflowEnd { .. } | HotkeyEvent::ReflowInterrupt => None,
         HotkeyEvent::Toggle => Some(HotkeyAction::Toggle),
         HotkeyEvent::Cancel => Some(HotkeyAction::Cancel),
         HotkeyEvent::PasteLast => Some(HotkeyAction::PasteLast),
-        HotkeyEvent::Reflow => Some(HotkeyAction::Reflow),
+        HotkeyEvent::ReflowStart => Some(HotkeyAction::Reflow),
     }
 }
 
@@ -95,8 +95,6 @@ struct Capture {
 /// What a call into the core asks to happen once its lock is released.
 #[derive(Default)]
 struct Effects {
-    /// Mask the Start menu though there is no event yet.
-    mask: bool,
     /// Each event, and whether the Start menu must be masked first.
     events: Vec<(HotkeyEvent, bool)>,
     progress: Option<(Progress, String)>,
@@ -131,15 +129,12 @@ impl Core {
             return Effects::default();
         }
         if input.down {
-            let was_pending = self.matcher.reflow_pending();
             let events = self.matcher.key_down(input.key);
             // Runs only while keys are held, so an idle keyboard costs nothing.
             if self.can_verify {
                 self.verifying = true;
             }
-            // `Alt+Win` fires when let go, which is too late to mask it if Win goes up first.
-            let pending = !was_pending && self.matcher.reflow_pending();
-            Effects { mask: pending && needs_mask(&self.bindings.reflow), ..self.events(events) }
+            self.events(events)
         } else {
             let events = self.matcher.key_up(input.key);
             self.events(events)
@@ -227,9 +222,6 @@ impl Inner {
     fn apply(&self, effects: Effects) {
         if let Some((on_progress, partial)) = effects.progress {
             on_progress(partial);
-        }
-        if effects.mask {
-            self.mask_start_menu();
         }
         for (event, mask) in effects.events {
             if mask {
@@ -870,10 +862,10 @@ mod tests {
             assert_eq!(masks.load(Ordering::SeqCst), 0);
             t.press("LAlt");
             assert_eq!(masks.load(Ordering::SeqCst), 1, "before Win can go up");
-            assert_eq!(t.take(), vec![]);
+            assert_eq!(t.take(), vec![HotkeyEvent::ReflowStart]);
             t.release("LWin");
             t.release("LAlt");
-            assert_eq!(t.take(), vec![HotkeyEvent::Reflow]);
+            assert_eq!(t.take(), vec![HotkeyEvent::ReflowEnd { aborted: false, tapped: true }]);
         }
 
         #[test]

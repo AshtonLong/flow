@@ -85,11 +85,13 @@ A binding can be a key, a combination, a lone modifier (for example `RCtrl`) or 
 
 Reflow writes with the coding agent you already have. It is off until you turn it on under **Reflow** in the settings.
 
-1. Press `Alt+Win` (`Alt+Super` on Linux) and say what to write. With text highlighted, say how to change it.
-2. Press it again. Your speech model transcribes what you said, and the agent follows it. If you said nothing, the agent continues what you are writing, or rewords the highlighted text.
-3. The suggestion shows in the overlay, in blue. Press the shortcut once more to insert it. `Esc`, or typing on, dismisses it.
+- **Hold** `Alt+Win` (`Alt+Super` on Linux), say what you want, such as "tell Sam I'm running late", and let go. The agent writes it and Flow types it at the cursor. With text highlighted, say how to change it.
+- **Tap** it to speak without holding. Flow stops listening two seconds after you stop talking, or when you tap again.
+- **Say nothing**, and the agent continues what you are writing, or rewords the highlighted text. This shows in the overlay first: press the shortcut again to insert it.
 
-Turn **Say what you want** off to skip the recording: the first press then asks the agent right away, and the second inserts.
+`Esc`, or typing on, cancels at any point. The overlay is blue while Reflow is at work.
+
+Turn **Say what you want** off to skip the recording: one press asks for a suggestion and the next inserts it. In terminals (`insert.paste_shortcut = "Ctrl+Shift+V"`), text of several lines is always shown before it is inserted.
 
 | Agent                | Uses                                                                       |
 | -------------------- | -------------------------------------------------------------------------- |
@@ -104,7 +106,7 @@ Except for the local model, install the agent's command-line program and sign in
 **How it reads your text.** Flow presses the keys you would: `Ctrl+Insert` to copy what is highlighted, and with nothing highlighted `Ctrl+Shift+Home` first, to copy what is before the cursor. Your clipboard is put back afterwards.
 
 - A clipboard manager may keep a copy of what was read.
-- In LibreOffice Writer, completion works only with the cursor at the end of the document. Elsewhere it reports that it could not read the text and leaves the cursor at the end. Rewording works anywhere.
+- In LibreOffice Writer, writing at the cursor works only with the cursor at the end of the document. Elsewhere it reports that it could not read the text and leaves the cursor at the end. Changing highlighted text works anywhere.
 - With `insert.paste_shortcut = "Ctrl+Shift+V"`, the setting for terminals, only highlighted text is read.
 
 ## Models

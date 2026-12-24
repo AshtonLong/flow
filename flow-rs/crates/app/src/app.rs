@@ -185,7 +185,8 @@ impl App {
 
     fn on_hotkey(&self, event: HotkeyEvent) {
         match event {
-            HotkeyEvent::Reflow => self.reflow.press(),
+            HotkeyEvent::ReflowStart => self.reflow.key_down(),
+            HotkeyEvent::ReflowEnd { aborted, tapped } => self.reflow.key_up(aborted, tapped),
             HotkeyEvent::ReflowInterrupt => {
                 self.reflow.cancel();
             }

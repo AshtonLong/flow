@@ -3,7 +3,7 @@
 //! The text around the cursor is untrusted: an email being answered can hold
 //! instructions of its own. It is sent as data between tags it cannot close, and
 //! the agents run without tools (see `cli.rs`), so the worst it can do is
-//! spoil a suggestion, which the user reads before accepting.
+//! spoil the text that is put in the field.
 
 /// Characters sent of the text before the cursor.
 pub const MAX_BEFORE: usize = 6000;
@@ -59,14 +59,26 @@ impl Task {
                  fact and about its length. Reply with the text that replaces the selection."
             }
             (Some(_), Some(_)) => {
-                "Task: change the selection as the request says. Reply with the text that replaces the selection."
+                "Task: the user said aloud what to do with the selection. Do it, and reply with the text that replaces \
+                 the selection. If they ask for something new, such as an answer to it, write that yourself in the \
+                 user's voice. Never repeat or report the request."
             }
             (None, None) => {
                 "Task: continue the text from the cursor, as inline autocomplete does. Finish the current word or \
                  sentence, and add at most one more sentence if it clearly follows. If nothing sensible follows, reply \
                  <insert></insert>."
             }
-            (None, Some(_)) => "Task: write what the request asks for, to be inserted at the cursor.",
+            // Without all this, models take the request for the text itself, or report having done it.
+            (None, Some(_)) => {
+                "Task: the user said aloud what they want written at the cursor. The request is a brief, not a draft: \
+                 carry it out and compose the finished text yourself, in fresh sentences of your own, as the user would \
+                 write it to whoever it is for. Never copy the request, paraphrase it closely or report on it. Asked to \
+                 \"say something nice to the team\", write the kind words themselves, such as \"You have all been \
+                 fantastic this week, thank you\", and not \"I said something nice to the team\". Given only the gist or \
+                 a few loose words, turn them into complete, natural sentences that make the same points. Spoken words \
+                 can be misheard and hesitant: go by what they mean. One to three sentences, unless the request or the \
+                 surrounding text calls for more."
+            }
         };
         // Models lose the space, or its absence, at the seam. Repeating the last word shows which it is.
         let seam = match (&self.selection, last_word(&self.before)) {
@@ -197,10 +209,12 @@ mod tests {
     fn asks_for_the_four_kinds_of_work() {
         let spoken = Some("make it formal".to_string());
         assert!(after("Hi").prompt().contains("continue the text"));
-        assert!(Task { instruction: spoken.clone(), ..after("Hi") }.prompt().contains("write what the request asks"));
+        assert!(
+            Task { instruction: spoken.clone(), ..after("Hi") }.prompt().contains("compose the finished text yourself")
+        );
         assert!(selected("hey").prompt().contains("reword the selection"));
         let both = Task { instruction: spoken, ..selected("hey") }.prompt();
-        assert!(both.contains("change the selection"));
+        assert!(both.contains("what to do with the selection"));
         assert!(both.contains("<selection>hey</selection>") && both.contains("<request>make it formal</request>"));
         assert!(!after("Hi").prompt().contains("<request>"));
     }
