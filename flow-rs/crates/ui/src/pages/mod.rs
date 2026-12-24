@@ -30,6 +30,7 @@ pub mod history;
 pub mod hotkeys;
 pub mod models;
 pub mod profiles;
+pub mod reflow;
 
 use egui::Ui;
 use flow_core::protocol::settings::Event;
@@ -45,14 +46,23 @@ pub enum PageId {
     Hotkeys,
     Models,
     Cleanup,
+    Reflow,
     Profiles,
     History,
     Advanced,
 }
 
 impl PageId {
-    pub const ALL: [Self; 7] =
-        [Self::General, Self::Hotkeys, Self::Models, Self::Cleanup, Self::Profiles, Self::History, Self::Advanced];
+    pub const ALL: [Self; 8] = [
+        Self::General,
+        Self::Hotkeys,
+        Self::Models,
+        Self::Cleanup,
+        Self::Reflow,
+        Self::Profiles,
+        Self::History,
+        Self::Advanced,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -60,6 +70,7 @@ impl PageId {
             Self::Hotkeys => "hotkeys",
             Self::Models => "models",
             Self::Cleanup => "cleanup",
+            Self::Reflow => "reflow",
             Self::Profiles => "profiles",
             Self::History => "history",
             Self::Advanced => "advanced",
@@ -78,6 +89,7 @@ impl PageId {
             Self::Hotkeys => "Hotkeys",
             Self::Models => "Models",
             Self::Cleanup => "Cleanup",
+            Self::Reflow => "Reflow",
             Self::Profiles => "Profiles",
             Self::History => "History",
             Self::Advanced => "Advanced",
@@ -90,6 +102,7 @@ impl PageId {
             Self::Hotkeys => Icon::Keyboard,
             Self::Models => Icon::Boxes,
             Self::Cleanup => Icon::SpellCheck,
+            Self::Reflow => Icon::Sparkles,
             Self::Profiles => Icon::AppWindow,
             Self::History => Icon::History,
             Self::Advanced => Icon::Wrench,
@@ -135,6 +148,7 @@ pub fn create(id: PageId) -> Box<dyn Page> {
         PageId::Hotkeys => Box::new(hotkeys::Hotkeys::default()),
         PageId::Models => Box::new(models::Models::default()),
         PageId::Cleanup => Box::new(cleanup::Cleanup::default()),
+        PageId::Reflow => Box::new(reflow::Reflow::default()),
         PageId::Profiles => Box::new(profiles::Profiles::default()),
         PageId::History => Box::new(history::History::default()),
         PageId::Advanced => Box::new(advanced::Advanced::default()),

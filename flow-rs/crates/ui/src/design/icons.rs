@@ -20,7 +20,7 @@ use egui::{
 };
 use parking_lot::Mutex;
 
-/// Every icon the TSX imports from `lucide-react`.
+/// Every icon the TSX imports from `lucide-react`, and `Sparkles`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     AppWindow,
@@ -43,6 +43,7 @@ pub enum Icon {
     RotateCcw,
     Search,
     Settings2,
+    Sparkles,
     SpellCheck,
     Square,
     Trash2,
@@ -58,7 +59,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::AppWindow,
         Self::ArrowRight,
         Self::Boxes,
@@ -79,6 +80,7 @@ impl Icon {
         Self::RotateCcw,
         Self::Search,
         Self::Settings2,
+        Self::Sparkles,
         Self::SpellCheck,
         Self::Square,
         Self::Trash2,
@@ -109,6 +111,7 @@ impl Icon {
             Self::RotateCcw => svg!("rotate-ccw"),
             Self::Search => svg!("search"),
             Self::Settings2 => svg!("settings-2"),
+            Self::Sparkles => svg!("sparkles"),
             Self::SpellCheck => svg!("spell-check"),
             Self::Square => svg!("square"),
             Self::Trash2 => svg!("trash-2"),

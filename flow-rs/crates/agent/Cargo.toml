@@ -1,0 +1,17 @@
+[package]
+name = "flow-agent"
+description = "Reflow's writers: coding agents' command-line apps on the user's own subscription, or a local model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+flow-core = { workspace = true }
+log = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+url = { workspace = true }

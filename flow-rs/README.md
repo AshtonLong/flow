@@ -29,6 +29,7 @@ message per line (`flow_core::protocol::settings`, mirroring `SettingsApi` in
 | `flow-engine` | The engine process and its client |
 | `flow-win` | Global key hook, focused-app lookup, simulated input, clipboard insertion |
 | `flow-cloud` | Groq, OpenAI, Mistral, ElevenLabs, Deepgram and custom endpoints; the LLM cleanup pass |
+| `flow-agent` | Reflow's writers: Codex, Claude Code, OpenCode and Antigravity run once without tools other than an optional web search, or a local OpenAI-compatible server |
 | `flow-store` | Model catalog and downloads, transcript history (SQLite), encrypted API keys (DPAPI) |
 | `flow-shell` | Overlay pill, tray icon, start and stop sounds |
 | `flow-ui` | The settings window |

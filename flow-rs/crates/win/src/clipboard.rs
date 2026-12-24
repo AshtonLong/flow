@@ -127,6 +127,16 @@ pub trait Clipboard: Send + Sync {
     /// Replaces the clipboard's content with plain text.
     fn write_text(&self, text: &str) -> Result<(), ClipboardError>;
     fn clear(&self);
+    /// Whether the text just copied is the whole line some code editors copy when
+    /// nothing is selected.
+    fn is_unselected_line(&self, _text: &str) -> bool {
+        false
+    }
+}
+
+/// One line and its line break: the shape of a line copied without selecting it.
+fn is_one_line(text: &str) -> bool {
+    text.strip_suffix('\n').is_some_and(|line| !line.contains('\n'))
 }
 
 /// The clipboard of this OS.

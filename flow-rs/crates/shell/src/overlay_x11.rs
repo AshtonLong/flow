@@ -22,7 +22,7 @@ use x11rb::errors::ConnectionError;
 
 use crate::anim::{CubicBezier, Transition};
 use crate::color::SystemColors;
-use crate::pill::{self, BARS, Motion, PillLook, PillRenderer, PillStyle, window_size};
+use crate::pill::{self, BARS, Motion, PillLook, PillRenderer, PillStyle};
 use crate::sounds;
 use crate::x11::Host;
 
@@ -135,6 +135,8 @@ struct Window {
     hide_at: Option<Instant>,
     visible: bool,
     dpr: f32,
+    /// In device pixels, as last placed.
+    size: (u32, u32),
     period: Duration,
     // main.ts and styles.css
     look: PillLook,
@@ -165,6 +167,7 @@ impl Window {
             hide_at: None,
             visible: false,
             dpr: 1.0,
+            size: (0, 0),
             period: Duration::from_micros(16_667),
             look: PillLook::default(),
             style: PillStyle::default(),
@@ -235,12 +238,7 @@ impl Window {
 
     /// overlay.ts `setState` + the page's `applyState`.
     fn set_state(&mut self, state: OverlayState) {
-        let changed = state.phase != self.state.phase
-            || state.cloud != self.state.cloud
-            || state.locked != self.state.locked
-            || state.message != self.state.message
-            || state.queued != self.state.queued;
-        if !changed {
+        if state == self.state {
             return;
         }
         let now = Instant::now();
@@ -277,7 +275,11 @@ impl Window {
             return;
         }
         self.hide_at = None;
-        if self.style.style != OverlayStyle::None && !self.visible {
+        if self.style.style == OverlayStyle::None {
+            return;
+        }
+        // Reflow's card is as tall as its text, and is placed anew.
+        if !self.visible || self.renderer.size(&self.look, &self.style, self.dpr) != self.size {
             self.show(now);
         }
     }
@@ -294,10 +296,11 @@ impl Window {
             self.connect();
         }
         let Some(host) = &self.host else { return };
-        let placement = host.placement(self.position);
+        let placement = host.placement(self.position, |dpr| self.renderer.size(&self.look, &self.style, dpr));
         self.dpr = placement.dpr;
         self.period = placement.period;
-        if let Err(err) = host.show(placement.origin, window_size(self.dpr)) {
+        self.size = placement.size;
+        if let Err(err) = host.show(placement.origin, placement.size) {
             self.lost(&err);
             return;
         }
@@ -389,7 +392,7 @@ impl Window {
             dots_time: now.saturating_duration_since(self.dots_since).as_secs_f32(),
             enter: self.enter.value(now) as f32,
         };
-        let (w, h) = window_size(self.dpr);
+        let (w, h) = self.renderer.size(&self.look, &self.style, self.dpr);
         if self.frame.as_ref().is_none_or(|f| f.width() != w || f.height() != h) {
             self.frame = Pixmap::new(w, h);
         }

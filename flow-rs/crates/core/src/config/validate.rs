@@ -21,7 +21,7 @@ pub struct Validated {
 }
 
 /// The top-level keys of the schema (`ConfigSchema.shape`).
-pub const CONFIG_KEYS: [&str; 15] = [
+pub const CONFIG_KEYS: [&str; 16] = [
     "version",
     "general",
     "hotkeys",
@@ -33,6 +33,7 @@ pub const CONFIG_KEYS: [&str; 15] = [
     "insert",
     "overlay",
     "history",
+    "reflow",
     "dictionary",
     "snippets",
     "local_models",
@@ -119,6 +120,7 @@ fn config_schema() -> &'static Schema {
             ("toggle", default(string(), "Ctrl+Win+Space")),
             ("cancel", default(string(), "Esc")),
             ("paste_last", default(string(), "Alt+Shift+V")),
+            ("reflow", default(string(), "Alt+Win")),
             ("double_tap_lock", default(Schema::Boolean, true)),
         ]);
         let audio = section(vec![
@@ -181,6 +183,19 @@ fn config_schema() -> &'static Schema {
             ("enabled", default(Schema::Boolean, false)),
             ("retention_days", default(int(Some(1.0), Some(3650.0)), 30)),
         ]);
+        let reflow = section(vec![
+            ("enabled", default(Schema::Boolean, false)),
+            ("voice", default(Schema::Boolean, true)),
+            ("agent", default(Schema::Enum(&["codex", "claude", "antigravity", "opencode", "local"]), "codex")),
+            ("model", default(string(), "")),
+            ("command", default(string(), "")),
+            ("web_search", default(Schema::Boolean, false)),
+            (
+                "local_url",
+                default(Schema::String { min: None, url: true, starts_with: None }, "http://localhost:11434/v1"),
+            ),
+            ("read_before_cursor", default(Schema::Boolean, true)),
+        ]);
         let dictionary_entry = Schema::Object(vec![
             ("heard", required(Schema::Array { item: Box::new(nonempty_string()), min: Some(1) })),
             ("write", required(nonempty_string())),
@@ -217,6 +232,7 @@ fn config_schema() -> &'static Schema {
             ("insert", insert),
             ("overlay", overlay),
             ("history", history),
+            ("reflow", reflow),
             ("dictionary", list(dictionary_entry)),
             ("snippets", list(snippet)),
             ("local_models", list(local_model)),

@@ -21,8 +21,6 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::pill::window_size;
-
 /// The window's margin from the work-area edge, in CSS pixels.
 const MARGIN: f32 = 28.0;
 /// Kept free at the bottom for a panel when the window manager publishes no
@@ -91,6 +89,7 @@ impl Rect {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Placement {
     pub origin: (i32, i32),
+    pub size: (u32, u32),
     pub dpr: f32,
     pub period: Duration,
 }
@@ -204,11 +203,14 @@ impl Host {
 
     /// Works out where the pill goes right now: the display, its work area and
     /// its scale can all have changed since the last time.
-    pub(crate) fn placement(&self, position: OverlayPosition) -> Placement {
+    /// `size` gives the window's size in device pixels for a scale.
+    pub(crate) fn placement(&self, position: OverlayPosition, size: impl FnOnce(f32) -> (u32, u32)) -> Placement {
         let dpr = self.scale();
         let (monitor, refresh) = self.monitor();
         let area = work_area(monitor, self.published_work_area(), dpr);
-        Placement { origin: place(area, position, dpr), dpr, period: Duration::from_secs_f64(1.0 / refresh) }
+        let size = size(dpr);
+        let origin = place(area, position, size, dpr);
+        Placement { origin, size, dpr, period: Duration::from_secs_f64(1.0 / refresh) }
     }
 
     /// `Xft.dpi` from the X resources: where desktops publish their scale.
@@ -379,8 +381,7 @@ fn work_area(monitor: Rect, published: Option<Rect>, dpr: f32) -> Rect {
 }
 
 /// The window's top-left corner for `position` in the work area `area`.
-fn place(area: Rect, position: OverlayPosition, dpr: f32) -> (i32, i32) {
-    let (w, h) = window_size(dpr);
+fn place(area: Rect, position: OverlayPosition, (w, h): (u32, u32), dpr: f32) -> (i32, i32) {
     let (w, h) = (w as i32, h as i32);
     let margin = (MARGIN * dpr).round() as i32;
     let x = match position {
@@ -419,17 +420,19 @@ mod tests {
     fn places_the_pill_like_the_windows_overlay() {
         let area = Rect { x: 0, y: 32, width: 1920, height: 1168 };
         // 460 × 84 with a 28 px margin.
-        assert_eq!(place(area, OverlayPosition::BottomCenter, 1.0), (730, 1088));
-        assert_eq!(place(area, OverlayPosition::BottomLeft, 1.0), (28, 1088));
-        assert_eq!(place(area, OverlayPosition::BottomRight, 1.0), (1432, 1088));
-        assert_eq!(place(area, OverlayPosition::TopLeft, 1.0), (28, 60));
-        assert_eq!(place(area, OverlayPosition::TopCenter, 1.0), (730, 60));
-        assert_eq!(place(area, OverlayPosition::TopRight, 1.0), (1432, 60));
+        assert_eq!(place(area, OverlayPosition::BottomCenter, (460, 84), 1.0), (730, 1088));
+        assert_eq!(place(area, OverlayPosition::BottomLeft, (460, 84), 1.0), (28, 1088));
+        assert_eq!(place(area, OverlayPosition::BottomRight, (460, 84), 1.0), (1432, 1088));
+        assert_eq!(place(area, OverlayPosition::TopLeft, (460, 84), 1.0), (28, 60));
+        assert_eq!(place(area, OverlayPosition::TopCenter, (460, 84), 1.0), (730, 60));
+        assert_eq!(place(area, OverlayPosition::TopRight, (460, 84), 1.0), (1432, 60));
         // Twice the size and margin at 200 %.
-        assert_eq!(place(area, OverlayPosition::BottomRight, 2.0), (944, 976));
+        assert_eq!(place(area, OverlayPosition::BottomRight, (920, 168), 2.0), (944, 976));
+        // A taller one keeps its margin.
+        assert_eq!(place(area, OverlayPosition::BottomCenter, (460, 184), 1.0), (730, 988));
         // On a display to the right of the first one.
         let second = Rect { x: 1920, y: 0, width: 1000, height: 700 };
-        assert_eq!(place(second, OverlayPosition::TopLeft, 1.0), (1948, 28));
+        assert_eq!(place(second, OverlayPosition::TopLeft, (460, 84), 1.0), (1948, 28));
     }
 
     #[test]

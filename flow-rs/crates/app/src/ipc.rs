@@ -250,6 +250,15 @@ async fn handle(app: Arc<App>, request: Request) -> Reply {
             }
         }
 
+        // ── Reflow ───────────────────────────────────────────────────────
+        Request::ReflowCheck(config) => {
+            let fields = [&config.model, &config.command, &config.local_url];
+            if fields.iter().any(|field| field.len() > limits::MAX_REFLOW_FIELD) {
+                return Reply::err("Invalid Reflow settings");
+            }
+            Reply::ok(&flow_agent::status(&config, &app.http).await)
+        }
+
         // ── App ──────────────────────────────────────────────────────────
         Request::AppInfo => {
             if app.engine.devices().is_empty() {
@@ -297,7 +306,7 @@ async fn handle(app: Arc<App>, request: Request) -> Reply {
             ok()
         }
         Request::AppSetPaused(paused) => {
-            app.session.set_paused(paused);
+            app.set_paused(paused);
             ok()
         }
         Request::AppCheckUpdates => Reply::ok(&app.updater.check().await),

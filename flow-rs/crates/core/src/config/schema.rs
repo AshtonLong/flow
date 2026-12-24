@@ -59,6 +59,8 @@ pub struct HotkeysConfig {
     pub toggle: String,
     pub cancel: String,
     pub paste_last: String,
+    /// Reflow; does nothing while `reflow.enabled` is off.
+    pub reflow: String,
     pub double_tap_lock: bool,
 }
 
@@ -69,6 +71,7 @@ impl Default for HotkeysConfig {
             toggle: "Ctrl+Win+Space".into(),
             cancel: "Esc".into(),
             paste_last: "Alt+Shift+V".into(),
+            reflow: "Alt+Win".into(),
             double_tap_lock: true,
         }
     }
@@ -82,6 +85,7 @@ impl HotkeysConfig {
             HotkeyAction::Toggle => &self.toggle,
             HotkeyAction::Cancel => &self.cancel,
             HotkeyAction::PasteLast => &self.paste_last,
+            HotkeyAction::Reflow => &self.reflow,
         }
     }
 }
@@ -93,9 +97,12 @@ pub enum HotkeyAction {
     Toggle,
     Cancel,
     PasteLast,
+    /// Listed on the Reflow page, and only bound while Reflow is on.
+    Reflow,
 }
 
 impl HotkeyAction {
+    /// The dictation actions, in the Hotkeys page's order.
     pub const ALL: [Self; 4] = [Self::HoldToTalk, Self::Toggle, Self::Cancel, Self::PasteLast];
     /// The config key, e.g. `hold_to_talk`.
     pub fn key(self) -> &'static str {
@@ -104,6 +111,7 @@ impl HotkeyAction {
             Self::Toggle => "toggle",
             Self::Cancel => "cancel",
             Self::PasteLast => "paste_last",
+            Self::Reflow => "reflow",
         }
     }
 }
@@ -229,6 +237,81 @@ pub const DEFAULT_PROMPTS: [(&str, &str); 5] = [
 
 pub fn default_prompt(name: &str) -> Option<&'static str> {
     DEFAULT_PROMPTS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
+}
+
+/// What writes Reflow's suggestions: a coding agent's command-line app, on the
+/// user's own subscription, or a model served on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReflowAgent {
+    #[default]
+    Codex,
+    Claude,
+    Antigravity,
+    Opencode,
+    Local,
+}
+
+impl ReflowAgent {
+    pub const ALL: [Self; 5] = [Self::Codex, Self::Claude, Self::Antigravity, Self::Opencode, Self::Local];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
+            Self::Opencode => "opencode",
+            Self::Local => "local",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+            Self::Antigravity => "Antigravity",
+            Self::Opencode => "OpenCode",
+            Self::Local => "Local model",
+        }
+    }
+    /// Whether Flow can let it search the web and do nothing else. Antigravity
+    /// documents no rule for that, and a local model has no search.
+    pub fn can_search(self) -> bool {
+        matches!(self, Self::Codex | Self::Claude | Self::Opencode)
+    }
+}
+
+/// Reflow: completes the text at the cursor, or rewords the selection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReflowConfig {
+    pub enabled: bool,
+    /// Say what to write or change before the agent runs.
+    pub voice: bool,
+    pub agent: ReflowAgent,
+    /// The agent's name for a model; empty for its default.
+    pub model: String,
+    /// The agent's executable, when Flow does not find it by itself.
+    pub command: String,
+    /// Let the agent search the web, if it is one that can.
+    pub web_search: bool,
+    /// The OpenAI-compatible server `local` talks to.
+    pub local_url: String,
+    /// With nothing highlighted, read the text before the cursor by selecting and copying it.
+    pub read_before_cursor: bool,
+}
+
+impl Default for ReflowConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            voice: true,
+            agent: ReflowAgent::Codex,
+            model: String::new(),
+            command: String::new(),
+            web_search: false,
+            local_url: "http://localhost:11434/v1".into(),
+            read_before_cursor: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -421,6 +504,7 @@ pub struct Config {
     pub insert: InsertConfig,
     pub overlay: OverlayConfig,
     pub history: HistoryConfig,
+    pub reflow: ReflowConfig,
     pub dictionary: Vec<DictionaryEntry>,
     pub snippets: Vec<Snippet>,
     pub local_models: Vec<LocalModelFile>,
@@ -441,6 +525,7 @@ impl Default for Config {
             insert: InsertConfig::default(),
             overlay: OverlayConfig::default(),
             history: HistoryConfig::default(),
+            reflow: ReflowConfig::default(),
             dictionary: Vec::new(),
             snippets: Vec::new(),
             local_models: Vec::new(),

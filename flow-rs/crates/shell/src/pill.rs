@@ -26,6 +26,8 @@ use crate::text::{Font, PILL_WEIGHT, ShapedText, TextLook, tabular_nums};
 /// The overlay window, in CSS pixels (overlay.ts).
 pub const WINDOW_WIDTH: f32 = 460.0;
 pub const WINDOW_HEIGHT: f32 = 84.0;
+/// Lines of text on Reflow's card.
+const CARD_LINES: usize = 8;
 /// Bars in the waveform.
 pub const BARS: usize = 13;
 /// The entrance/exit: `opacity 180ms ease`, `transform 280ms cubic-bezier(0.16, 1, 0.3, 1)`.
@@ -47,11 +49,24 @@ pub struct PillLook {
     pub lock: bool,
     /// `+N`, shown while listening with earlier dictations still transcribing.
     pub queued: Option<u32>,
+    /// Blue where dictation is orange.
+    pub reflow: bool,
+    /// Reflow's text is offered on a card in place of the pill, with this under
+    /// it. Kept while fading out, like the label.
+    pub card: Option<String>,
 }
 
 impl Default for PillLook {
     fn default() -> Self {
-        Self { phase: OverlayPhase::Hidden, label: String::new(), cloud: false, lock: false, queued: None }
+        Self {
+            phase: OverlayPhase::Hidden,
+            label: String::new(),
+            cloud: false,
+            lock: false,
+            queued: None,
+            reflow: false,
+            card: None,
+        }
     }
 }
 
@@ -61,7 +76,7 @@ pub fn default_label(phase: OverlayPhase) -> &'static str {
         OverlayPhase::Listening => "Listening",
         OverlayPhase::Transcribing => "Transcribing",
         OverlayPhase::Done => "Typed",
-        OverlayPhase::Hidden | OverlayPhase::Error | OverlayPhase::Notice => "",
+        OverlayPhase::Hidden | OverlayPhase::Error | OverlayPhase::Notice | OverlayPhase::Suggestion => "",
     }
 }
 
@@ -71,6 +86,8 @@ impl PillLook {
         self.phase = state.phase;
         if state.phase != OverlayPhase::Hidden {
             self.label = state.message.clone().unwrap_or_else(|| default_label(state.phase).to_string());
+            self.reflow = state.reflow;
+            self.card = (state.phase == OverlayPhase::Suggestion).then(|| state.hint.clone().unwrap_or_default());
         }
         self.lock = state.phase == OverlayPhase::Listening && state.locked;
         self.cloud = state.cloud;
@@ -152,6 +169,11 @@ struct Palette {
 }
 
 impl Palette {
+    fn for_look(look: &PillLook, style: &PillStyle) -> Self {
+        let palette = Self::for_style(style);
+        if look.reflow && !style.high_contrast { Self { voice: brand::CLOUD, ..palette } } else { palette }
+    }
+
     fn for_style(style: &PillStyle) -> Self {
         if style.high_contrast {
             let s = style.system;
@@ -219,6 +241,8 @@ struct Layout {
     pill: (f32, f32, f32, f32),
     /// The pill as painted: snapped to device pixels.
     body: Rect,
+    /// The corners' radius: the pill's are round.
+    radius: f32,
     items: Vec<Item>,
     /// Device pixels per CSS pixel (window scale) and per pill CSS pixel (with `--scale`).
     dpr: f32,
@@ -227,12 +251,111 @@ struct Layout {
     wave_css: (f32, f32),
 }
 
-/// Window size in device pixels for a scale factor.
+/// The pill window's size in device pixels for a scale factor. The card's follows its text.
 pub fn window_size(dpr: f32) -> (u32, u32) {
     ((WINDOW_WIDTH * dpr).round().max(1.0) as u32, (WINDOW_HEIGHT * dpr).round().max(1.0) as u32)
 }
 
+/// `text` in lines no wider than `max_width` px. The last of `max_lines` ends in "…" if there is more.
+fn wrap(font: &Font, text: &str, size: f32, max_width: f32, max_lines: usize) -> Vec<ShapedText> {
+    let fits = |line: &str| font.shape(line, &[]).width(font, size) <= max_width;
+    let mut lines: Vec<String> = Vec::new();
+    for paragraph in text.trim().lines() {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if fits(&longer) {
+                line = longer;
+                continue;
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            // A word wider than the card is cut where it reaches the edge.
+            for c in word.chars() {
+                line.push(c);
+                if !fits(&line) && line.chars().count() > 1 {
+                    line.pop();
+                    lines.push(std::mem::replace(&mut line, c.to_string()));
+                }
+            }
+        }
+        lines.push(line);
+        if lines.len() > max_lines {
+            break;
+        }
+    }
+    let more = lines.len() > max_lines;
+    lines.truncate(max_lines);
+    let last = lines.len().saturating_sub(1);
+    let shape = |(i, line): (usize, &String)| {
+        if !(more && i == last) {
+            return font.shape(line, &[]);
+        }
+        let cut = font.shape(&format!("{line}\u{2026}"), &[]);
+        if cut.width(font, size) <= max_width { cut } else { font.ellipsize(&cut, size, max_width) }
+    };
+    lines.iter().enumerate().map(shape).collect()
+}
+
+/// Reflow's text on a card: the text, then a line with the cloud and how to accept it.
+fn card_layout(font: &Font, look: &PillLook, hint: &str, style: &PillStyle, palette: &Palette, dpr: f32) -> Layout {
+    let k = style.size_scale() * dpr;
+    let (width, min_height) = window_size(dpr);
+    let (pad_x, pad_y) = (18.0 * k, 14.0 * k);
+    let (size, line_height) = (14.0 * k, 20.0 * k);
+    let (hint_size, icon, gap, above_hint) = (12.0 * k, 14.0 * k, 7.0 * k, 11.0 * k);
+    let max_text = (WINDOW_WIDTH - 16.0) * dpr - 2.0 * pad_x;
+    // The font has Latin letters only.
+    let label = if font.can_show(&look.label) { look.label.as_str() } else { "Your text is ready" };
+    let lines = wrap(font, label, size, max_text, CARD_LINES);
+    let hint = font.shape(hint, &[]);
+    let hint_x = if look.cloud { icon + gap } else { 0.0 };
+    let hint = font.ellipsize(&hint, hint_size, max_text - hint_x);
+    let hint_w = hint.width(font, hint_size);
+
+    let text_w = lines.iter().map(|line| line.width(font, size)).fold(hint_x + hint_w, f32::max);
+    let (card_w, text_h) = (text_w + 2.0 * pad_x, lines.len() as f32 * line_height);
+    let card_h = 2.0 * pad_y + text_h + above_hint + icon;
+    // As much room for the shadows as the pill has.
+    let height = min_height.max((card_h + (WINDOW_HEIGHT - 44.0) * dpr).ceil() as u32);
+    let (x, y) = ((width as f32 - card_w) / 2.0, (height as f32 - card_h) / 2.0);
+
+    let mut items: Vec<Item> = Vec::new();
+    for (i, shaped) in lines.into_iter().enumerate() {
+        let w = shaped.width(font, size);
+        let kind = ItemKind::Text { shaped, size, color: palette.fg };
+        items.push(Item { kind, x: x + pad_x, y: y + pad_y + i as f32 * line_height, w, h: line_height });
+    }
+    let hint_y = y + pad_y + text_h + above_hint;
+    if look.cloud {
+        items.push(Item { kind: ItemKind::Icon(Icon::Cloud), x: x + pad_x, y: hint_y, w: icon, h: icon });
+    }
+    let kind = ItemKind::Text { shaped: hint, size: hint_size, color: palette.cloud };
+    items.push(Item { kind, x: x + pad_x + hint_x, y: hint_y, w: hint_w, h: icon });
+
+    let body = Rect::from_ltrb(x.round(), y.round(), (x + card_w).round(), (y + card_h).round());
+    Layout {
+        width,
+        height,
+        pill: (x, y, card_w, card_h),
+        body: body.unwrap_or_else(unit_rect),
+        radius: 18.0 * k,
+        items,
+        dpr,
+        k,
+        wave_css: (0.0, 0.0),
+    }
+}
+
+fn unit_rect() -> Rect {
+    Rect::from_ltrb(0.0, 0.0, 1.0, 1.0).expect("a valid rectangle")
+}
+
 fn layout(font: &Font, look: &PillLook, style: &PillStyle, palette: &Palette, dpr: f32) -> Layout {
+    if let Some(hint) = &look.card {
+        return card_layout(font, look, hint, style, palette, dpr);
+    }
     let (width, height) = window_size(dpr);
     let s = style.size_scale();
     let k = s * dpr;
@@ -306,9 +429,10 @@ fn layout(font: &Font, look: &PillLook, style: &PillStyle, palette: &Palette, dp
     }
     let left = pill_x.round();
     let top = pill_y.round();
-    let body = Rect::from_ltrb(left, top, (pill_x + pill_w).round(), (pill_y + pill_h).round())
-        .unwrap_or_else(|| Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap_or(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0).unwrap()));
-    Layout { width, height, pill: (pill_x, pill_y, pill_w, pill_h), body, items, dpr, k, wave_css }
+    let body =
+        Rect::from_ltrb(left, top, (pill_x + pill_w).round(), (pill_y + pill_h).round()).unwrap_or_else(unit_rect);
+    let radius = body.height().min(body.width()) / 2.0;
+    Layout { width, height, pill: (pill_x, pill_y, pill_w, pill_h), body, radius, items, dpr, k, wave_css }
 }
 
 /// A rounded rectangle; `r` is clamped to half the shorter side.
@@ -340,12 +464,13 @@ fn paint(color: Rgba) -> Paint<'static> {
 }
 
 /// `box-shadow: <offset-y> <blur> <spread> color` around the pill body.
-fn draw_shadow(pixmap: &mut Pixmap, body: Rect, dpr: f32, dy: f32, blur_px: f32, spread: f32, color: Rgba) {
+fn draw_shadow(pixmap: &mut Pixmap, layout: &Layout, dy: f32, blur_px: f32, spread: f32, color: Rgba) {
+    let (body, dpr) = (layout.body, layout.dpr);
     let (w, h) = (pixmap.width(), pixmap.height());
     let grow = spread * dpr;
     let (x, y) = (body.left() - grow, body.top() - grow + dy * dpr);
     let (bw, bh) = (body.width() + 2.0 * grow, body.height() + 2.0 * grow);
-    let radius = (body.height().min(body.width()) / 2.0 + grow).max(0.0);
+    let radius = (layout.radius + grow).max(0.0);
     let Some(shape) = rounded_rect(x, y, bw, bh, radius) else { return };
     let Some(mut mask) = Mask::new(w, h) else { return };
     mask.fill_path(&shape, FillRule::Winding, true, Transform::identity());
@@ -540,7 +665,7 @@ impl PillRenderer {
         let fresh = self.layer.as_ref().is_some_and(|l| l.look == *look && l.style == *style && l.dpr == dpr);
         if !fresh {
             let font = self.font.as_ref()?;
-            let palette = Palette::for_style(style);
+            let palette = Palette::for_look(look, style);
             let layout = layout(font, look, style, &palette, dpr);
             let mut pixmap = Pixmap::new(layout.width, layout.height)?;
             if style.style != OverlayStyle::None {
@@ -551,10 +676,18 @@ impl PillRenderer {
         self.layer.as_ref().map(|_| ())
     }
 
+    /// The window this look needs, in device pixels.
+    pub fn size(&mut self, look: &PillLook, style: &PillStyle, dpr: f32) -> (u32, u32) {
+        match self.ensure_layer(look, style, dpr).and(self.layer.as_ref()) {
+            Some(layer) => (layer.layout.width, layer.layout.height),
+            None => window_size(dpr),
+        }
+    }
+
     /// Draws one frame into `out` (resized to the window if needed). `out` holds
     /// premultiplied RGBA; the caller applies the pill's opacity.
     pub fn render(&mut self, look: &PillLook, style: &PillStyle, dpr: f32, motion: &Motion, out: &mut Pixmap) {
-        let (w, h) = window_size(dpr);
+        let (w, h) = self.size(look, style, dpr);
         if out.width() != w || out.height() != h {
             match Pixmap::new(w, h) {
                 Some(p) => *out = p,
@@ -570,7 +703,7 @@ impl PillRenderer {
         let Some(layer) = layer.as_ref() else { return };
         let layout = &layer.layout;
         let identity = motion.enter >= 1.0 || reduced;
-        let palette = Palette::for_style(style);
+        let palette = Palette::for_look(look, style);
         let target: &mut Pixmap = if identity {
             out.data_mut().copy_from_slice(layer.pixmap.data());
             &mut *out
@@ -587,7 +720,10 @@ impl PillRenderer {
             for item in &layout.items {
                 match item.kind {
                     ItemKind::Wave => draw_wave(target, item, layout, motion.levels, palette.voice),
-                    ItemKind::Dots => draw_dots(target, item, layout, motion.dots_time, reduced, palette.fg),
+                    ItemKind::Dots => {
+                        let color = if look.reflow { palette.voice } else { palette.fg };
+                        draw_dots(target, item, layout, motion.dots_time, reduced, color)
+                    }
                     _ => {}
                 }
             }
@@ -614,10 +750,10 @@ fn paint_static(pixmap: &mut Pixmap, font: &Font, layout: &Layout, palette: &Pal
     let body = layout.body;
     if palette.drop_shadows {
         // box-shadow: the first listed is on top, so paint the last first.
-        draw_shadow(pixmap, body, dpr, 2.0, 6.0, 0.0, Rgba::new(0, 0, 0, 0.3));
-        draw_shadow(pixmap, body, dpr, 10.0, 22.0, -8.0, Rgba::new(0, 0, 0, 0.5));
+        draw_shadow(pixmap, layout, 2.0, 6.0, 0.0, Rgba::new(0, 0, 0, 0.3));
+        draw_shadow(pixmap, layout, 10.0, 22.0, -8.0, Rgba::new(0, 0, 0, 0.5));
     }
-    let radius = body.height().min(body.width()) / 2.0;
+    let radius = layout.radius;
     if let Some(path) = rounded_rect(body.left(), body.top(), body.width(), body.height(), radius) {
         pixmap.fill_path(&path, &paint(palette.bg), FillRule::Winding, Transform::identity(), None);
     }
@@ -663,7 +799,7 @@ pub fn apply_opacity(pixmap: &mut Pixmap, opacity: f32) {
     }
 }
 
-/// Renders the 460 × 84 overlay (times `scale`) offscreen with the pill fully
+/// Renders the 460 × 84 overlay (times `scale`; taller for Reflow's card) offscreen with the pill fully
 /// shown: `state` as `applyState` would show it, `time` seconds into the phase
 /// (the dots' clock) and the waveform at `levels` (13 values, 0..1; fewer are
 /// padded with zeros). For tests and comparisons.
@@ -818,6 +954,60 @@ mod tests {
         let quiet = [0u8; 256];
         update_levels(&mut levels, &quiet);
         assert!(levels.iter().all(|&l| (l - 0.82).abs() < 1e-6));
+    }
+
+    #[test]
+    fn reflow_is_blue_where_dictation_is_orange() {
+        // The strongest red and blue among the bright pixels of the waveform.
+        let colors = |state: &OverlayState| {
+            let p = render_pill(state, &appearance(), 1.0, 0.0, &[0.8; 13]);
+            let count = |hit: fn(u8, u8) -> bool| p.pixels().iter().filter(|c| hit(c.red(), c.blue())).count();
+            (count(|red, blue| red > blue.saturating_add(120)), count(|red, blue| blue > red.saturating_add(120)))
+        };
+        let dictation = colors(&state(OverlayPhase::Listening));
+        assert!(dictation.0 > 200 && dictation.1 == 0, "{dictation:?}");
+        let reflow = colors(&OverlayState { reflow: true, ..state(OverlayPhase::Listening) });
+        assert!(reflow.0 == 0 && reflow.1 > 200, "{reflow:?}");
+        assert!(colors(&OverlayState { reflow: true, ..state(OverlayPhase::Transcribing) }).1 > 20);
+    }
+
+    fn suggestion(text: &str) -> OverlayState {
+        OverlayState {
+            message: Some(text.into()),
+            hint: Some("Alt+Win to insert".into()),
+            reflow: true,
+            ..state(OverlayPhase::Suggestion)
+        }
+    }
+
+    #[test]
+    fn a_suggestion_gets_a_card_as_tall_as_its_text() {
+        let height = |text: &str| render_pill(&suggestion(text), &appearance(), 1.0, 0.0, &[]).height();
+        let (one, three, endless) = (height("Sounds good."), height("a\nb\nc"), height(&"word ".repeat(2000)));
+        assert!(one >= 84 && three >= one + 20 && endless > three, "{one} {three} {endless}");
+        assert_eq!(endless, height(&"word\n".repeat(CARD_LINES)), "cut after the last line");
+        assert!(endless < 260);
+        // The card stays whole while it fades out.
+        let mut look = PillLook::from_state(&suggestion("a\nb\nc"));
+        look.apply(&OverlayState::hidden());
+        let size = PillRenderer::new().size(&look, &PillStyle::default(), 1.0);
+        assert_eq!(size, (460, three));
+        look.apply(&state(OverlayPhase::Done));
+        assert_eq!(PillRenderer::new().size(&look, &PillStyle::default(), 1.0), (460, 84));
+    }
+
+    #[test]
+    fn wraps_words_and_cuts_those_that_do_not_fit() {
+        let font = Font::load(PILL_WEIGHT).unwrap();
+        for text in ["the quick brown fox jumps over the lazy dog", &"x".repeat(80)] {
+            let lines = wrap(&font, text, 14.0, 120.0, 20);
+            assert!(lines.len() > 2, "{text}");
+            assert!(lines.iter().all(|line| line.width(&font, 14.0) <= 120.0), "{text}");
+        }
+        assert_eq!(wrap(&font, "one\n\ntwo\n", 14.0, 120.0, 20).len(), 3);
+        let cut = wrap(&font, &"x".repeat(80), 14.0, 120.0, 2);
+        assert!(cut.len() == 2 && cut[1].width(&font, 14.0) <= 120.0);
+        assert!(font.can_show("Olá — “naïve”, €5…\n") && !font.can_show("今日は"));
     }
 
     #[test]

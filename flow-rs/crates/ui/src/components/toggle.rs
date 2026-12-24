@@ -13,6 +13,7 @@ pub struct Toggle {
     checked: bool,
     disabled: bool,
     hide_state: bool,
+    color: Option<Color32>,
 }
 
 /// What a toggle reported.
@@ -24,7 +25,7 @@ pub struct ToggleResponse {
 
 impl Toggle {
     pub fn new(checked: bool) -> Self {
-        Self { checked, disabled: false, hide_state: false }
+        Self { checked, disabled: false, hide_state: false, color: None }
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -35,6 +36,12 @@ impl Toggle {
     /// Drops the On/Off text where space is tight.
     pub fn hide_state(mut self) -> Self {
         self.hide_state = true;
+        self
+    }
+
+    /// The track's colour when on, in place of the accent; the thumb is white on it.
+    pub fn color(mut self, color: Color32) -> Self {
+        self.color = Some(color);
         self
     }
 
@@ -55,7 +62,11 @@ impl Toggle {
         let response = ui.interact(track, id, sense);
         let changed = response.clicked().then_some(!self.checked);
         let checked = changed.unwrap_or(self.checked);
-        paint_switch(ui, &response, track, checked, self.disabled);
+        let (on, knob) = match self.color {
+            Some(color) if !t.high_contrast => (color, Color32::WHITE),
+            _ => (t.accent_fill, t.on_accent),
+        };
+        paint_switch_in(ui, &response, track, checked, self.disabled, on, knob);
         ToggleResponse { response, changed }
     }
 }
@@ -63,18 +74,32 @@ impl Toggle {
 /// Paints the `.switch` in `track` (42×24).
 pub fn paint_switch(ui: &Ui, response: &Response, track: Rect, checked: bool, disabled: bool) {
     let t = tokens(ui.ctx());
+    paint_switch_in(ui, response, track, checked, disabled, t.accent_fill, t.on_accent);
+}
+
+/// [`paint_switch`] with its own colours for the track and the thumb when on.
+fn paint_switch_in(
+    ui: &Ui,
+    response: &Response,
+    track: Rect,
+    checked: bool,
+    disabled: bool,
+    on: Color32,
+    on_knob: Color32,
+) {
+    let t = tokens(ui.ctx());
     let id = response.id;
     let fill_t = motion::toggle(ui, id.with("flow-switch-fill"), checked, 200.0, motion::ease);
     let thumb_t = motion::toggle(ui, id.with("flow-switch-thumb"), checked, 250.0, motion::snappy);
     let opacity = if disabled { 0.45 } else { 1.0 };
-    let fill = motion::mix(t.switch_off, t.accent_fill, fill_t).gamma_multiply(opacity);
+    let fill = motion::mix(t.switch_off, on, fill_t).gamma_multiply(opacity);
     let painter = ui.painter();
     painter.rect_filled(track, CornerRadius::from(12.0), fill);
     if t.high_contrast {
         // `--switch-off: Canvas` would vanish; the border shows the shape.
         painter.rect_stroke(track, CornerRadius::from(12.0), Stroke::new(1.0, t.switch_line), StrokeKind::Inside);
     }
-    let knob = if checked { t.on_accent } else { t.switch_knob }.gamma_multiply(opacity);
+    let knob = if checked { on_knob } else { t.switch_knob }.gamma_multiply(opacity);
     let thumb = Rect::from_min_size(pos2(track.left() + 3.0 + 18.0 * thumb_t, track.top() + 3.0), Vec2::splat(18.0));
     shadow::paint_box_shadows(
         painter,

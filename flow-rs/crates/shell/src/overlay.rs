@@ -38,7 +38,7 @@ use windows::core::{PCWSTR, w};
 
 use crate::anim::{CubicBezier, Transition};
 use crate::color::SystemColors;
-use crate::pill::{self, BARS, Motion, PillLook, PillRenderer, PillStyle, window_size};
+use crate::pill::{self, BARS, Motion, PillLook, PillRenderer, PillStyle};
 use crate::sounds;
 use crate::win::{Surface, monitor_info, refresh_rate};
 
@@ -254,6 +254,8 @@ struct Window {
     visible: bool,
     origin: (i32, i32),
     dpr: f32,
+    /// In device pixels, as last placed.
+    size: (u32, u32),
     period: Duration,
     // main.ts and styles.css
     look: PillLook,
@@ -285,6 +287,7 @@ impl Window {
             visible: false,
             origin: (0, 0),
             dpr: 1.0,
+            size: (0, 0),
             period: Duration::from_micros(16_667),
             look: PillLook::default(),
             style: PillStyle::default(),
@@ -329,12 +332,7 @@ impl Window {
 
     /// overlay.ts `setState` + the page's `applyState`.
     fn set_state(&mut self, state: OverlayState) {
-        let changed = state.phase != self.state.phase
-            || state.cloud != self.state.cloud
-            || state.locked != self.state.locked
-            || state.message != self.state.message
-            || state.queued != self.state.queued;
-        if !changed {
+        if state == self.state {
             return;
         }
         let now = Instant::now();
@@ -386,6 +384,9 @@ impl Window {
                 let _ =
                     SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
+        } else if self.renderer.size(&self.look, &self.style, self.dpr) != self.size {
+            // Reflow's card is as tall as its text, and is placed anew.
+            self.place();
         }
     }
 
@@ -421,8 +422,8 @@ impl Window {
             }
             self.dpr = dpi_x.max(48) as f32 / 96.0;
             let Some(info) = monitor_info(monitor) else { return };
-            let (w, h) = window_size(self.dpr);
-            let (w, h) = (w as i32, h as i32);
+            self.size = self.renderer.size(&self.look, &self.style, self.dpr);
+            let (w, h) = (self.size.0 as i32, self.size.1 as i32);
             let margin = (MARGIN * self.dpr).round() as i32;
             let area = info.work;
             let x = match self.position {
@@ -505,7 +506,7 @@ impl Window {
             dots_time: now.saturating_duration_since(self.dots_since).as_secs_f32(),
             enter: self.enter.value(now) as f32,
         };
-        let (w, h) = window_size(self.dpr);
+        let (w, h) = self.renderer.size(&self.look, &self.style, self.dpr);
         if self.frame.as_ref().is_none_or(|f| f.width() != w || f.height() != h) {
             self.frame = Pixmap::new(w, h);
         }

@@ -1,5 +1,5 @@
 //! Renders the pill in every state offscreen and writes PNGs (transparent, the
-//! full 460 × 84 window at the given scale).
+//! whole window at the given scale).
 //!
 //! `cargo run -p flow-shell --example render_states -- [out-dir] [scale]`
 //! (default `target/overlay-renders`, scale 1).
@@ -47,6 +47,24 @@ fn main() {
         ..OverlayState::default()
     };
 
+    let reflow = |phase, message: &str| OverlayState {
+        phase,
+        message: Some(message.into()),
+        reflow: true,
+        ..OverlayState::default()
+    };
+    let reflow_listening = reflow(OverlayPhase::Listening, "Listening");
+    let reflow_thinking = OverlayState { cloud: true, ..reflow(OverlayPhase::Transcribing, "Thinking") };
+    let suggestion = OverlayState {
+        cloud: true,
+        hint: Some("Super+Alt to insert · Esc to dismiss".into()),
+        ..reflow(
+            OverlayPhase::Suggestion,
+            "I had a look at the contract and most of it is fine. Clause four needs to change before we sign, so \
+             could we set up a call on Friday to go through it?\n\nBest,\nSam",
+        )
+    };
+
     let listening = state(OverlayPhase::Listening);
     let done = state(OverlayPhase::Done);
     let renders: Vec<(&str, &OverlayState, &OverlayAppearance, f32, &[f32])> = vec![
@@ -65,6 +83,10 @@ fn main() {
         ("contrast-listening", &listening, &contrast, 0.0, &speaking),
         ("contrast-done", &done, &contrast, 0.0, &[]),
         ("ellipsis", &long, &base, 0.0, &[]),
+        ("reflow-listening", &reflow_listening, &base, 0.0, &speaking),
+        ("reflow-thinking", &reflow_thinking, &base, 1.17, &[]),
+        ("reflow-suggestion", &suggestion, &base, 0.0, &[]),
+        ("contrast-reflow-suggestion", &suggestion, &contrast, 0.0, &[]),
     ];
     for (name, s, a, time, levels) in renders {
         let pixmap = render_pill(s, a, scale, time, levels);

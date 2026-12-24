@@ -19,9 +19,9 @@ use flow_core::catalog::{
     cloud_cost, parse_catalog,
 };
 use flow_core::config::value::apply_patches;
-use flow_core::config::{ConfigPatch, ConfigSnapshot, PathSeg, validate_config};
+use flow_core::config::{ConfigPatch, ConfigSnapshot, PathSeg, ReflowAgent, validate_config};
 use flow_core::path;
-use flow_core::protocol::settings::{BenchResult, Event, KeyTestResult, Reply, Request};
+use flow_core::protocol::settings::{BenchResult, Event, KeyTestResult, ReflowModel, ReflowStatus, Reply, Request};
 use flow_core::types::{AppInfo, BackendDevice, DegradedModule, HistoryEntry, SAMPLE_RATE, ThemeInfo, Transcript};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -783,6 +783,23 @@ impl Backend for Mock {
                     },
                 );
                 Reply::ok(&Transcript { text: text.into(), model, audio_ms, elapsed_ms: 640.0 })
+            }),
+
+            // ── Reflow ──
+            Request::ReflowCheck(config) => reply_after(inner, 400, reply, move |_| {
+                let models = [("small", "Small"), ("large", "Large")];
+                let model = |(id, name): (&str, &str)| ReflowModel { id: id.into(), name: name.into() };
+                Reply::ok(&match config.agent {
+                    ReflowAgent::Antigravity => ReflowStatus {
+                        problem: Some("Antigravity is signed out: run \"agy login\" in a terminal".into()),
+                        ..ReflowStatus::default()
+                    },
+                    agent => ReflowStatus {
+                        found: Some(format!("/usr/bin/{}", agent.as_str())),
+                        problem: None,
+                        models: models.into_iter().map(model).collect(),
+                    },
+                })
             }),
 
             // ── App ──

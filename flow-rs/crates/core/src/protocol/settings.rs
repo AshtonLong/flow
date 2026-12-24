@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::catalog::{CatalogSnapshot, DownloadProgress};
-use crate::config::{ConfigPatch, ConfigSnapshot};
+use crate::config::{ConfigPatch, ConfigSnapshot, ReflowConfig};
 use crate::protocol::Pcm;
 #[allow(unused_imports)] // Named in the docs of `Request`.
 use crate::types::{AppInfo, HistoryEntry, Transcript};
@@ -84,6 +84,10 @@ pub enum Request {
     /// Transcribes audio recorded in the settings window with the active
     /// model. → [`Transcript`]
     DictationTest(Pcm),
+
+    // ── Reflow ──────────────────────────────────────────────────────────
+    /// Looks for the agent these settings name. → [`ReflowStatus`]
+    ReflowCheck(ReflowConfig),
 
     // ── App ─────────────────────────────────────────────────────────────
     /// → [`AppInfo`]
@@ -201,6 +205,22 @@ pub struct KeyTestResult {
     pub message: String,
 }
 
+/// Whether Reflow can use the chosen agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ReflowStatus {
+    /// The executable, or the local server's address.
+    pub found: Option<String>,
+    /// What to do before it can be used: install it, sign in.
+    pub problem: Option<String>,
+    pub models: Vec<ReflowModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReflowModel {
+    pub id: String,
+    pub name: String,
+}
+
 /// Validation of requests on the main side, mirroring `ipc-schemas.ts`.
 pub mod limits {
     /// At most this many patches per `ConfigSet`.
@@ -211,6 +231,7 @@ pub mod limits {
     pub const MAX_MODEL_ID: usize = 200;
     pub const MAX_SECRET: usize = 1000;
     pub const MAX_COPY: usize = 100_000;
+    pub const MAX_REFLOW_FIELD: usize = 1000;
     pub const MAX_HISTORY_QUERY: usize = 500;
     pub const MAX_HISTORY_LIMIT: u32 = 500;
 

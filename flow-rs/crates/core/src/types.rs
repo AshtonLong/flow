@@ -55,6 +55,8 @@ pub enum OverlayPhase {
     Done,
     Error,
     Notice,
+    /// Reflow's text, waiting to be accepted.
+    Suggestion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -66,12 +68,19 @@ pub struct OverlayState {
     /// Recording is locked hands-free (double-tap or toggle).
     #[serde(default)]
     pub locked: bool,
-    /// One line shown for `error` and `notice`.
+    /// One line shown for `error` and `notice`, or in place of a phase's own
+    /// label; the suggested text for `suggestion`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// Number of earlier dictations still being transcribed.
     #[serde(default)]
     pub queued: u32,
+    /// Reflow, not dictation: drawn in blue where dictation is orange.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reflow: bool,
+    /// Under a suggestion: how to accept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 impl OverlayState {

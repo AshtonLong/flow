@@ -63,10 +63,11 @@ pub struct InputHookDeps {
 fn action_of(event: HotkeyEvent) -> Option<HotkeyAction> {
     match event {
         HotkeyEvent::HoldStart | HotkeyEvent::Lock => Some(HotkeyAction::HoldToTalk),
-        HotkeyEvent::HoldEnd { .. } => None,
+        HotkeyEvent::HoldEnd { .. } | HotkeyEvent::ReflowEnd { .. } | HotkeyEvent::ReflowInterrupt => None,
         HotkeyEvent::Toggle => Some(HotkeyAction::Toggle),
         HotkeyEvent::Cancel => Some(HotkeyAction::Cancel),
         HotkeyEvent::PasteLast => Some(HotkeyAction::PasteLast),
+        HotkeyEvent::ReflowStart => Some(HotkeyAction::Reflow),
     }
 }
 
@@ -117,7 +118,7 @@ impl Core {
             .into_iter()
             .map(|event| (event, action_of(event).is_some_and(|action| needs_mask(self.bindings.binding(action)))))
             .collect();
-        Effects { events, progress: None }
+        Effects { events, ..Effects::default() }
     }
 
     fn handle(&mut self, input: InputEvent) -> Effects {
@@ -166,7 +167,7 @@ impl Core {
                 capture.best = capture.held.clone();
             }
             let progress = chord_text(&capture.held);
-            return Effects { events: Vec::new(), progress: Some((capture.on_progress.clone(), progress)) };
+            return Effects { progress: Some((capture.on_progress.clone(), progress)), ..Effects::default() };
         }
         // Ignores the release of a key pressed before recording began (the Enter that clicked "Record").
         let Some(index) = capture.held.iter().position(|k| *k == key) else { return Effects::default() };
@@ -223,11 +224,17 @@ impl Inner {
             on_progress(partial);
         }
         for (event, mask) in effects.events {
-            if mask && let Some(mask_start_menu) = &self.deps.mask_start_menu {
-                // Masking is cosmetic; the hotkey still works if it fails.
-                let _ = catch_unwind(AssertUnwindSafe(|| mask_start_menu()));
+            if mask {
+                self.mask_start_menu();
             }
             (self.on_hotkey)(event);
+        }
+    }
+
+    fn mask_start_menu(&self) {
+        if let Some(mask_start_menu) = &self.deps.mask_start_menu {
+            // Masking is cosmetic; the hotkey still works if it fails.
+            let _ = catch_unwind(AssertUnwindSafe(|| mask_start_menu()));
         }
     }
 
@@ -386,6 +393,11 @@ impl InputHook {
 
     pub fn set_cancel_armed(&self, armed: bool) {
         self.inner.core.lock().matcher.set_cancel_armed(armed);
+    }
+
+    /// While Reflow is busy, pressing any other key is reported as [`HotkeyEvent::ReflowInterrupt`].
+    pub fn set_reflow_armed(&self, armed: bool) {
+        self.inner.core.lock().matcher.set_reflow_armed(armed);
     }
 
     /// Paused: no events are emitted (tray "Pause dictation", and while recording
@@ -822,6 +834,7 @@ mod tests {
                 toggle: "RWin".into(),
                 cancel: "Esc".into(),
                 paste_last: "Ctrl+Shift+V".into(),
+                reflow: String::new(),
                 double_tap_lock: false,
             });
             t.hook.set_cancel_armed(true);
@@ -838,6 +851,21 @@ mod tests {
             t.release("RAlt");
             t.press("RWin");
             assert_eq!(masks.load(Ordering::SeqCst), 2);
+        }
+
+        #[test]
+        fn masks_reflow_while_its_modifiers_are_still_down() {
+            let (masks, deps) = mask_counter();
+            let t = setup(deps);
+            t.hook.start();
+            t.press("LWin");
+            assert_eq!(masks.load(Ordering::SeqCst), 0);
+            t.press("LAlt");
+            assert_eq!(masks.load(Ordering::SeqCst), 1, "before Win can go up");
+            assert_eq!(t.take(), vec![HotkeyEvent::ReflowStart]);
+            t.release("LWin");
+            t.release("LAlt");
+            assert_eq!(t.take(), vec![HotkeyEvent::ReflowEnd { aborted: false, tapped: true }]);
         }
 
         #[test]

@@ -14,23 +14,28 @@ use std::time::{Duration, Instant};
 
 use flow_audio::{CaptureEvent, DictationCapture};
 use flow_cloud::CloudDeps;
-use flow_core::config::{Config, ConfigSnapshot, ConfigStore, ThemeSetting};
+use flow_core::config::{Config, ConfigSnapshot, ConfigStore, ReflowConfig, ThemeSetting};
 use flow_core::matcher::HotkeyEvent;
 use flow_core::protocol::engine::EngineModelRef;
 use flow_core::protocol::settings::Event;
-use flow_core::types::{CaptureStart, DegradedModule, InsertResult, OverlayAppearance, OverlayState, ThemeInfo};
+use flow_core::types::{
+    CaptureStart, DegradedModule, FocusedApp, InsertFailure, InsertResult, OverlayAppearance, OverlayPhase,
+    OverlayState, SessionState, ThemeInfo,
+};
 use flow_engine::{EngineClient, EngineOptions};
 use flow_shell::{Overlay, Tray, TrayAction, TrayModel, TrayState};
 use flow_store::{HistoryStore, ModelEvent, ModelManager, ModelManagerDeps, SecretStore};
-use flow_win::{InputHook, InputHookDeps, InsertOptions, Inserter, Platform};
+use flow_win::{FieldText, InputHook, InputHookDeps, InsertOptions, Inserter, Platform, ReadOptions};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::paths::Paths;
+use crate::reflow::{ReadRequest, Reflow, ReflowDeps};
 use crate::router::Router;
 use crate::session::{
     BoxFuture, DictationSession, InsertRequest, SessionCapture, SessionDeps, SessionEvent, SessionOverlay,
+    SessionRouter,
 };
 use crate::settings_host::SettingsHost;
 use crate::system::{self, SystemEvent};
@@ -62,6 +67,7 @@ pub struct App {
     pub engine: Arc<EngineClient>,
     pub router: Arc<Router>,
     pub session: Arc<DictationSession>,
+    pub reflow: Arc<Reflow>,
     pub hook: Arc<InputHook>,
     pub hook_started: AtomicBool,
     /// Cancelled while locked. Each unlock starts a new session so a pending
@@ -142,7 +148,12 @@ impl App {
     pub fn apply_config(&self, cfg: &Config) {
         crate::logger::set_debug(cfg.general.debug_logging);
         *self.theme.lock() = system::system_theme(cfg.general.theme);
-        self.hook.set_bindings(&cfg.hotkeys);
+        let mut hotkeys = cfg.hotkeys.clone();
+        if !cfg.reflow.enabled {
+            hotkeys.reflow.clear();
+            self.reflow.cancel();
+        }
+        self.hook.set_bindings(&hotkeys);
         self.engine.set_keep_loaded_minutes(cfg.model.keep_loaded_minutes);
         self.overlay.configure(self.overlay_appearance(cfg), cfg.overlay.position);
         // A test run (FLOW_TEST) of an installed copy leaves the real autostart entry alone.
@@ -163,6 +174,31 @@ impl App {
             self.router.warm_up_config(Arc::new(cfg.clone()));
         }
         self.update_tray();
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        if paused {
+            self.reflow.cancel();
+        }
+        self.session.set_paused(paused);
+    }
+
+    fn on_hotkey(&self, event: HotkeyEvent) {
+        match event {
+            HotkeyEvent::ReflowStart => self.reflow.key_down(),
+            HotkeyEvent::ReflowEnd { aborted, tapped } => self.reflow.key_up(aborted, tapped),
+            HotkeyEvent::ReflowInterrupt => {
+                self.reflow.cancel();
+            }
+            // Esc takes back one thing at a time.
+            HotkeyEvent::Cancel if self.reflow.cancel() => {}
+            HotkeyEvent::Cancel | HotkeyEvent::HoldEnd { .. } => self.session.handle_hotkey(event),
+            HotkeyEvent::HoldStart | HotkeyEvent::Lock | HotkeyEvent::Toggle | HotkeyEvent::PasteLast => {
+                // They share the microphone, the overlay and the text field.
+                self.reflow.cancel();
+                self.session.handle_hotkey(event);
+            }
+        }
     }
 
     fn on_theme_changed(&self) {
@@ -216,7 +252,13 @@ impl App {
             // The hook can have queued more events while it was stopping.
             #[cfg(target_os = "linux")]
             AppMsg::Hotkey(_) if self.input_session.lock().is_cancelled() => {}
-            AppMsg::Hotkey(event) => self.session.handle_hotkey(event),
+            AppMsg::Hotkey(event) => self.on_hotkey(event),
+            AppMsg::Capture(event) if self.reflow.capturing() => match event {
+                CaptureEvent::Started => self.reflow.on_capture_started(),
+                CaptureEvent::Chunk(pcm) => self.reflow.on_capture_chunk(&pcm),
+                CaptureEvent::Stopped => self.reflow.on_capture_stopped(),
+                CaptureEvent::Error { reason, message } => self.reflow.on_capture_error(reason, Some(message)),
+            },
             AppMsg::Capture(event) => match event {
                 CaptureEvent::Started => self.session.on_capture_started(),
                 CaptureEvent::Chunk(pcm) => self.session.on_capture_chunk(pcm),
@@ -252,7 +294,7 @@ impl App {
                         log::warn!(target: "tray", "could not switch model: {err}");
                     }
                 }
-                TrayAction::SetPaused(paused) => self.session.set_paused(paused),
+                TrayAction::SetPaused(paused) => self.set_paused(paused),
                 TrayAction::CopyLast => {
                     self.session.copy_last();
                 }
@@ -270,11 +312,13 @@ impl App {
                 // Keys released while asleep never produce a key-up, so forget what was held.
                 SystemEvent::Resumed => {
                     self.hook.reset();
+                    self.reflow.cancel();
                     self.session.cancel();
                 }
                 SystemEvent::Locked => {
                     #[cfg(target_os = "linux")]
                     self.listen_while_unlocked(true);
+                    self.reflow.cancel();
                     self.session.cancel();
                 }
                 #[cfg(target_os = "linux")]
@@ -302,13 +346,45 @@ impl SessionCapture for CaptureAdapter {
     }
 }
 
-struct OverlayAdapter(Arc<Overlay>);
-impl SessionOverlay for OverlayAdapter {
-    fn set_state(&self, state: OverlayState) {
-        if crate::test_mode::enabled() {
-            crate::test_mode::overlay(&state);
+/// The one overlay, shared by dictation and Reflow. Each says what it would
+/// show; Reflow's is on top while it has something.
+struct OverlayAdapter {
+    overlay: Arc<Overlay>,
+    /// What dictation and Reflow last asked for, and what is on screen.
+    states: Mutex<[OverlayState; 3]>,
+}
+
+impl OverlayAdapter {
+    fn new(overlay: Arc<Overlay>) -> Arc<Self> {
+        Arc::new(Self { overlay, states: Mutex::default() })
+    }
+
+    fn set(&self, update: impl FnOnce(&mut [OverlayState; 3])) {
+        let mut states = self.states.lock();
+        update(&mut states);
+        let [dictation, reflow, shown] = &mut *states;
+        let next = if reflow.phase == OverlayPhase::Hidden { dictation } else { reflow };
+        if next == shown {
+            return;
         }
-        self.0.set_state(state);
+        *shown = next.clone();
+        if crate::test_mode::enabled() {
+            crate::test_mode::overlay(shown);
+        }
+        self.overlay.set_state(shown.clone());
+    }
+}
+
+impl SessionOverlay for Arc<OverlayAdapter> {
+    fn set_state(&self, state: OverlayState) {
+        self.set(|states| states[0] = state);
+    }
+}
+
+struct ReflowOverlay(Arc<OverlayAdapter>);
+impl SessionOverlay for ReflowOverlay {
+    fn set_state(&self, state: OverlayState) {
+        self.0.set(|states| states[1] = state);
     }
 }
 
@@ -596,50 +672,57 @@ async fn build(
     overlay.set_analyser(Some(capture.analyser()));
     let settings = SettingsHost::new(paths.exe.clone(), rt.clone());
 
-    let session = {
-        let get_config = {
-            let config = config.clone();
-            Arc::new(move || config.get())
-        };
-        let get_catalog = {
-            let models = models.clone();
-            Arc::new(move || models.catalog())
-        };
-        let get_focused_app = {
-            let platform = platform.clone();
-            Arc::new(move || platform.get_focused_app())
-        };
-        let insert = {
+    // Shared by dictation and Reflow.
+    let get_config: Arc<dyn Fn() -> Arc<Config> + Send + Sync> = {
+        let config = config.clone();
+        Arc::new(move || config.get())
+    };
+    let get_catalog = {
+        let models = models.clone();
+        Arc::new(move || models.catalog())
+    };
+    let get_focused_app: Arc<dyn Fn() -> Option<FocusedApp> + Send + Sync> = {
+        let platform = platform.clone();
+        Arc::new(move || platform.get_focused_app())
+    };
+    let insert: Arc<dyn Fn(String, InsertRequest) -> BoxFuture<InsertResult> + Send + Sync> = {
+        let inserter = inserter.clone();
+        #[cfg(target_os = "linux")]
+        let input_session = input_session.clone();
+        Arc::new(move |text: String, request: InsertRequest| -> BoxFuture<InsertResult> {
             let inserter = inserter.clone();
             #[cfg(target_os = "linux")]
-            let input_session = input_session.clone();
-            Arc::new(move |text: String, request: InsertRequest| -> BoxFuture<InsertResult> {
-                let inserter = inserter.clone();
-                #[cfg(target_os = "linux")]
-                let cancel = Some(input_session.lock().clone());
-                #[cfg(windows)]
-                let cancel = None;
-                Box::pin(async move {
-                    if crate::test_mode::enabled() {
-                        crate::test_mode::inserted(&text, request.target.as_ref().map(|t| t.process_name.as_str()));
-                        if !crate::test_mode::real_insert() {
-                            return InsertResult::ok(flow_core::types::InsertOutcome::Pasted);
-                        }
+            let cancel = Some(input_session.lock().clone());
+            #[cfg(windows)]
+            let cancel = None;
+            Box::pin(async move {
+                if crate::test_mode::enabled() {
+                    crate::test_mode::inserted(&text, request.target.as_ref().map(|t| t.process_name.as_str()));
+                    if !crate::test_mode::real_insert() {
+                        return InsertResult::ok(flow_core::types::InsertOutcome::Pasted);
                     }
-                    let options = InsertOptions {
-                        method: request.method,
-                        paste_shortcut: request.paste_shortcut,
-                        restore_clipboard: request.restore_clipboard,
-                        target: request.target,
-                        cancel,
-                    };
-                    // Insertion can wait seconds for modifiers to be released: keep it off the runtime.
-                    tokio::task::spawn_blocking(move || inserter.insert(&text, &options))
-                        .await
-                        .unwrap_or_else(|_| InsertResult::clipboard(flow_core::types::InsertFailure::Failed))
-                })
+                }
+                let options = InsertOptions {
+                    method: request.method,
+                    paste_shortcut: request.paste_shortcut,
+                    restore_clipboard: request.restore_clipboard,
+                    target: request.target,
+                    cancel,
+                };
+                // Insertion can wait seconds for modifiers to be released: keep it off the runtime.
+                tokio::task::spawn_blocking(move || inserter.insert(&text, &options))
+                    .await
+                    .unwrap_or_else(|_| InsertResult::clipboard(flow_core::types::InsertFailure::Failed))
             })
-        };
+        })
+    };
+    let microphone: Arc<dyn SessionCapture> = match crate::test_mode::FakeMic::from_env(tx.clone()) {
+        Some(fake) if crate::test_mode::enabled() => Arc::new(fake),
+        _ => Arc::new(CaptureAdapter(capture.clone())),
+    };
+    let overlay_adapter = OverlayAdapter::new(overlay.clone());
+
+    let session = {
         let copy = {
             let inserter = inserter.clone();
             Arc::new(move |text: &str| inserter.copy(text))
@@ -692,24 +775,72 @@ async fn build(
         };
         let clock = Instant::now();
         DictationSession::new(SessionDeps {
-            get_config,
+            get_config: get_config.clone(),
             get_catalog,
-            get_focused_app,
-            insert,
+            get_focused_app: get_focused_app.clone(),
+            insert: insert.clone(),
             copy,
             router: router.clone(),
             trim,
             cleanup_llm,
-            capture: match crate::test_mode::FakeMic::from_env(tx.clone()) {
-                Some(fake) if crate::test_mode::enabled() => Arc::new(fake),
-                _ => Arc::new(CaptureAdapter(capture.clone())),
-            },
-            overlay: Arc::new(OverlayAdapter(overlay.clone())),
+            capture: microphone.clone(),
+            overlay: Arc::new(overlay_adapter.clone()),
             set_cancel_armed,
             add_history,
             on_event,
             now: Arc::new(move || clock.elapsed().as_secs_f64() * 1000.0),
             epoch_ms: Arc::new(|| chrono::Utc::now().timestamp_millis()),
+        })
+    };
+
+    let reflow = {
+        let may_start = {
+            let session = session.clone();
+            Arc::new(move || session.state() == SessionState::Idle && !session.is_paused())
+        };
+        let read = {
+            let inserter = inserter.clone();
+            Arc::new(move |request: ReadRequest| -> BoxFuture<Result<FieldText, InsertFailure>> {
+                let inserter = inserter.clone();
+                Box::pin(async move {
+                    if crate::test_mode::enabled() && !crate::test_mode::real_insert() {
+                        return Ok(crate::test_mode::field());
+                    }
+                    let ReadRequest { before, target, cancel } = request;
+                    let options = ReadOptions { before, target, cancel };
+                    let read = tokio::task::spawn_blocking(move || inserter.read(&options)).await;
+                    read.unwrap_or(Err(InsertFailure::Failed))
+                })
+            })
+        };
+        let transcribe = {
+            let session = session.clone();
+            Arc::new(move |audio: Vec<f32>, config: Arc<Config>, cancel: CancellationToken| -> BoxFuture<_> {
+                let session = session.clone();
+                Box::pin(async move { session.instruction(audio, config, cancel).await })
+            })
+        };
+        let suggest = {
+            let http = http.clone();
+            Arc::new(move |task: flow_agent::Task, config: ReflowConfig, cancel: CancellationToken| -> BoxFuture<_> {
+                let http = http.clone();
+                Box::pin(async move { flow_agent::suggest(&task, &config, &http, &cancel).await })
+            })
+        };
+        let (warm_router, cloud_router, armed_hook) = (router.clone(), router.clone(), hook.clone());
+        Reflow::new(ReflowDeps {
+            get_config,
+            get_focused_app,
+            may_start,
+            read,
+            warm_up: Arc::new(move |config| warm_router.warm_up(config)),
+            transcribe,
+            is_cloud: Arc::new(move |id: &str| cloud_router.is_cloud(id)),
+            suggest,
+            insert,
+            capture: microphone,
+            overlay: Arc::new(ReflowOverlay(overlay_adapter)),
+            set_armed: Arc::new(move |armed| armed_hook.set_reflow_armed(armed)),
         })
     };
 
@@ -734,6 +865,7 @@ async fn build(
         engine,
         router,
         session,
+        reflow,
         hook: hook.clone(),
         hook_started: AtomicBool::new(false),
         #[cfg(target_os = "linux")]
